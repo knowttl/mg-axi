@@ -4,6 +4,7 @@ import { Credentials } from "./credentials.js";
 import { PrivateFiles } from "./private-file.js";
 import { resolveSecret } from "./secrets.js";
 import { redactSecrets } from "./redact.js";
+import { readOnlyForced } from "./mutations.js";
 
 // Session-start ambient summary behind the mg-axi-hook entry point.
 // Local configuration state only: every configured profile name with its
@@ -59,6 +60,7 @@ async function renderHookSummary({ version, env = process.env, configPath, files
   if (names.length === 0) {
     return `${encode({ mg: "not configured", help: [SETUP_HINT] })}\n`;
   }
+  const readOnly = readOnlyForced(env);
   const profiles = [];
   for (const name of names) {
     const profile = store.resolve(name).profile;
@@ -72,8 +74,8 @@ async function renderHookSummary({ version, env = process.env, configPath, files
       name,
       tenant: profile.tenantId,
       auth,
-      writes: profile.writes?.allowWrites === true ? profile.writes.operations.join(",") : "disabled",
+      namedWrites: !readOnly && profile.writes?.allowWrites === true && profile.writes.operations.length > 0 ? profile.writes.operations.join(",") : "disabled",
     });
   }
-  return `${encode({ mg: "configured", version, profiles, help: [CONFIGURED_HINT] })}\n`;
+  return `${encode({ mg: "configured", version, rawWrites: readOnly ? "disabled" : "enabled", profiles, help: [CONFIGURED_HINT] })}\n`;
 }

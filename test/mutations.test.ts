@@ -151,6 +151,25 @@ test("raw batch indicates omitted continuations", async () => {
   assert.doesNotMatch(JSON.stringify(result), /opaque-secret|nested-secret/);
 });
 
+test("raw batch keeps its authorized route through payload serialization", async () => {
+  const response = { responses: [{ id: "1", status: 200, body: { "@odata.nextLink": "https://graph.microsoft.com/v1.0/users?$skiptoken=next" } }] };
+  const f = fixture({ handler: { status: 200, headers: {}, body: JSON.stringify(response) } });
+  const payload = { requests: [{ id: "1", method: "GET", url: "/users" }] };
+  const request: Parameters<typeof sendRawMutation>[0]["request"] = {
+    method: "POST", version: "v1.0", path: "/v1.0/%24batch", payload: { toJSON() {
+      request.path = "/v1.0/users";
+      request.method = "PATCH";
+      return payload;
+    } },
+  };
+  const result = await sendRaw(f, { ...appProfile, rawBatch: true }, request);
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0]!.method, "POST");
+  assert.equal(f.requests[0]!.url, "https://graph.microsoft.com/v1.0/%24batch");
+  assert.deepEqual(JSON.parse(f.requests[0]!.body!), payload);
+  assert.deepEqual(result.response, { responses: [{ id: "1", status: 200, body: { "@odata.nextLink": "More results available; continuation omitted" } }] });
+});
+
 for (const request of [
   { id: "1", method: "GET", url: "/users/other/messages" },
   { id: "1", method: "PATCH", url: "/security/alerts_v2/a", body: {} },

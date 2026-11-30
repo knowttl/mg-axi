@@ -268,8 +268,14 @@ for (const name of ["ConsistencyLevel", "consistencylevel", "CONSISTENCYLEVEL"])
   const f = fixture();
   const session = new GraphSession(f.deps);
   const profile = { ...appProfile, rawBatch: true };
-  const result = await session.rawWrite({ profile, method: "POST", version: "v1.0", path: "/$batch", payload: { requests: [{ id: "1", method: "GET", url: "/users?$count=true", headers: { [name]: "eventual" } }] }, transport: async () => ({ status: 200, headers: {}, body: JSON.stringify({ responses: [{ id: "1", status: 200 }] }) }) });
+  const sent: string[] = [];
+  const result = await session.rawWrite({ profile, method: "POST", version: "v1.0", path: "/$batch", payload: { requests: [{ id: "1", method: "GET", url: "/users?$count=true", headers: { [name]: "eventual" } }] }, transport: async ({ body }) => {
+    sent.push(body ?? "");
+    return json(200, { responses: [{ id: "1", status: 200 }] });
+  } });
   assert.equal(result.kind, "success");
+  assert.equal(sent.length, 1);
+  assert.deepEqual(records(record(JSON.parse(sent[0]!)).requests)[0]?.headers, { [name]: "eventual" });
 });
 
 test("batch rejects advanced queries without a consistency header", async () => {

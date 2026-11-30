@@ -458,7 +458,10 @@ export async function sendRawMutation(args: {
   request: RawMutationRequest;
   scopes?: string[];
 }): Promise<RawMutationResult> {
-  const { delegated, application, transport, request, scopes, files = new PrivateFiles() } = args;
+  const { delegated, application, transport, request: suppliedRequest, scopes: suppliedScopes, files = new PrivateFiles() } = args;
+  const { method, version, path, query, payload } = suppliedRequest;
+  const request = { method, version, path, query, payload };
+  const scopes = suppliedScopes === undefined ? undefined : [...suppliedScopes];
   const validated = args.profile.mode === "application" ? validateApplicationProfile(args.profile, files) : validateDelegatedProfile(args.profile, files);
   const prefix = `/${request.version}/`;
   if (!request.path.startsWith(prefix)) throw new AxiError("Invalid raw mutation path", "VALIDATION_ERROR");

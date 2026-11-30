@@ -13,11 +13,6 @@ import { checkMailCredential, isMailRoute, MAIL_MESSAGE_SCOPE } from "./mail-aut
 import { saveMailBytes, binaryFetchTransport, type BinaryTransport } from "./mail-download.js";
 
 // Shared mutation coordinator for reviewed named mutation families.
-// The gate order follows az-axi's write gates as the reference: read-only default,
-// allowWrites plus a scope allowlist, preview, --execute, --confirm,
-// --if-match and a durable journal. The shared read-only
-// scope guard in graph-session.ts stays in force for reads; write scopes are
-// requested only through this coordinator path.
 
 // Forced read-only beats every profile, mirroring AZ_AXI_READ_ONLY.
 export const READ_ONLY_ENV = "MG_AXI_READ_ONLY";
@@ -153,9 +148,6 @@ export const mutationFetchTransport: MutationTransport = async request => {
   return { status: response.status, headers, body: await response.text() };
 };
 
-// Coordinator-minted authorization: an unforgeable capability the sender
-// consumes once. There is no self-service authorize on the sender; anything
-// else is refused before credentials resolve and before any HTTP call.
 export type MutationAuthorization = {
   readonly nonce: string;
   readonly method: MutationMethod;
@@ -287,9 +279,6 @@ function decodeMutationBody(response: MutationTransportResponse): unknown {
   }
 }
 
-// The authorized mutation sender. It shares credential providers and the
-// transport seam with reads while keeping mutation policy explicit: every
-// send needs a coordinator authorization minted after the write gates pass.
 // The bound profile copy is private; no profile snapshot is exposed.
 export function createMutationSender(args: {
   profile: AnyProfile;

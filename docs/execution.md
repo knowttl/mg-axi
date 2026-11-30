@@ -32,22 +32,27 @@ No mutation is automatically retried or replayed; an already reserved intent ID 
 
 ## Raw API writes
 
-Owner decision (2026-11-30): the raw API passthrough sends writes as freely as reads.
 `api post`, `api put`, `api patch` and `api delete` send one request immediately through a raw-only send path that bypasses the mutation coordinator.
-They need no `writes.allowWrites`, `rawWrites`, `writes.operations` entry, preview, `--execute`, `--confirm` or journal entry, and they never prompt.
-`--execute` and `--confirm` are still accepted for compatibility and have no effect; `rawWrites` is still accepted in profiles and has no effect.
-The only switch that refuses them is `MG_AXI_READ_ONLY` set to `1` or `true`, checked before credential acquisition and again immediately before transport handoff on every path, including hosted and delegated runs.
-Unset, `0` or `false` leaves raw writes open.
-Raw writes keep the policy that also applies to raw reads: resource, pack and sensitive-area checks, explicit delegated Graph scopes, mailbox checks on mail routes, the commercial Graph host and path validation.
+Raw writes require no `writes.allowWrites`, `writes.operations` entry, preview, confirmation or journal, and they never prompt.
+The CLI accepts `--execute` and `--confirm` for compatibility and ignores them.
+Profiles still accept `rawWrites` for compatibility, and it no longer enables raw writes.
+The sender enforces forced read-only before credential acquisition and again immediately before handing off to the transport, including in hosted and delegated runs.
+For accepted `MG_AXI_READ_ONLY` values, see [configuration](configuration.md).
+The CLI applies resource, pack and sensitive-area policy through the Graph session.
+Delegated CLI requests require explicit scopes with full `https://graph.microsoft.com/` names.
+Mail routes retain mailbox checks, and destinations must use the commercial Graph host and a valid path.
 Raw beta writes require a preview-enabled profile.
-Raw `$batch` requests are refused unless the profile sets `rawBatch: true`.
+Raw `$batch` requests require `POST` and a profile with `rawBatch: true`.
 Each batch member is checked against resource, pack, preview and sensitive-area policies; mail members also receive mailbox checks, and delegated mail reads receive scope checks.
 Malformed requests and nested batches are refused.
-The raw write output is `kind: success` with the HTTP `status` and the redacted `response`; Graph errors fail with the same structured errors as other mutations.
-An accepted response whose body is not valid JSON returns the same `responseUnreadable` warning as named writes.
-For `$batch`, inspect each member status in the response; the batch envelope succeeding does not mean every member succeeded.
-Batch response continuation links are replaced with `More results available; continuation omitted`, including links on nested collections.
-Raw writes are not retried, and they are not journaled, so read back the target after an unclear outcome.
+The raw write output is `kind: success` with the HTTP `status` and `response` after applying the shared Graph redaction rules.
+Graph HTTP errors use the shared mutation error format.
+An accepted 2xx response with a nonempty invalid JSON body returns an empty `response` and the same `responseUnreadable` warning as named writes.
+For a successful `$batch` envelope, match member responses to the request IDs and inspect each member status.
+The sender replaces `@odata.nextLink` and property-level `@odata.nextLink` values anywhere in a batch response with `More results available; continuation omitted`.
+If the transport fails after handoff without a usable HTTP status, the command reports `OUTCOME_UNKNOWN`.
+Read back the target before proceeding and never replay the request.
+Raw writes are sent without automatic retries.
 
 ## Read mechanics and source contracts
 

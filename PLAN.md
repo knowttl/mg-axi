@@ -157,7 +157,6 @@ Preserve buffered rows/query context when a continuation is exposed.
 Use bounded safe-read retries, Retry-After, cancellation and truthful partial-result information.
 See [paging](https://learn.microsoft.com/en-us/graph/paging), [throttling](https://learn.microsoft.com/en-us/graph/throttling) and the detailed [execution contract](docs/execution.md).
 
-Reads remain the default even after named writes ship.
 Named writes require a manually enabled profile, immutable configured tenant/operation allowlist, preview, explicit `--execute`, target confirmation and durable audit intent before sending.
 A forced read-only environment override always wins, for named and raw writes.
 CLI read overrides cannot broaden write scope.
@@ -167,7 +166,8 @@ Unknown outcomes never trigger blind mutation retries.
 The first later writes are user membership addition, account enabled state, session revocation, CA policy update and risky-user dismissal.
 Additional agreed Entra mutations come from the full inventory, each with an operation-specific contract.
 Read success does not qualify a corresponding write.
-Raw API writes are sent as freely as reads, refused only by an explicitly set `MG_AXI_READ_ONLY`, per the [execution contract](docs/execution.md#raw-api-writes); named beta writes remain blocked.
+See the [execution contract for raw API writes](docs/execution.md#raw-api-writes).
+Named beta writes remain blocked.
 Unreviewed named actions and secret-returning named operations remain blocked.
 
 ## Maintainability and extension procedure

@@ -92,8 +92,8 @@ Permissions, roles and licensing vary by operation; a 403 alone does not identif
 
 Seventeen named mutations and two guarded mail downloads are disabled by default and require manual profile opt-in and an exact `writes.operations` allowlist.
 Named writes preview without sending; execution requires `--execute` and `--confirm` repeating the target.
-The raw `api post`, `api put`, `api patch` and `api delete` passthrough sends writes as freely as `api get` sends reads, with no opt-in, preview, confirmation or journal; see the [execution contract](docs/execution.md#raw-api-writes).
-`MG_AXI_READ_ONLY=1` refuses every write, raw or named; unset or `0` leaves raw writes open, and there is no allow-write environment gate.
+See the [raw API write execution contract](docs/execution.md#raw-api-writes) before using the passthrough.
+Set `MG_AXI_READ_ONLY=1` to block named and raw Graph writes.
 Credentials use protected environment/file holders or the delegated MSAL cache; never put secret values in argv or profile JSON.
 Treat output, cursors and journals as sensitive tenant data, and mail content as untrusted data.
 After an unknown outcome, read back the target before further action and never replay the intent.

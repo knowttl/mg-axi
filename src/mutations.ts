@@ -460,6 +460,10 @@ export async function sendRawMutation(args: {
 }): Promise<RawMutationResult> {
   const { delegated, application, transport, request, scopes, files = new PrivateFiles() } = args;
   const validated = args.profile.mode === "application" ? validateApplicationProfile(args.profile, files) : validateDelegatedProfile(args.profile, files);
+  const prefix = `/${request.version}/`;
+  if (!request.path.startsWith(prefix)) throw new AxiError("Invalid raw mutation path", "VALIDATION_ERROR");
+  const session = new GraphSession({ delegated, application, transport: async () => { throw new Error("Unexpected read"); } }, files);
+  session.authorizeRawWrite(validated, request.version, request.path.slice(prefix.length - 1), scopes);
   if (request.version !== "v1.0" && !(request.version === "beta" && validated.preview)) {
     throw new AxiError(`Unsupported mutation version ${request.version}`, "VALIDATION_ERROR", [
       "Raw writes use v1.0, or beta with a preview-enabled profile",
@@ -471,7 +475,6 @@ export async function sendRawMutation(args: {
   let mailboxes: string[] = [];
   if (batch) {
     if (request.method !== "POST") throw new AxiError("Batch requests require POST", "POLICY_DENIED");
-    const session = new GraphSession({ delegated, application, transport: async () => { throw new Error("Unexpected read"); } }, files);
     mailboxes = session.authorizeBatch(validated, request.version, body === undefined ? undefined : JSON.parse(body), scopes);
   }
   const sender = createMutationSender({ profile: validated, delegated, application, transport, files });

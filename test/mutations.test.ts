@@ -108,9 +108,21 @@ test("forced read-only refuses raw writes before credentials and transport", asy
 
 test("raw beta writes need a preview-enabled profile", async () => {
   const f = fixture();
-  await assert.rejects(sendRaw(f, appProfile, { method: "POST", version: "beta", path: "/beta/fixture/notes", payload: {} }), { code: "VALIDATION_ERROR" });
+  await assert.rejects(sendRaw(f, appProfile, { method: "POST", version: "beta", path: "/beta/fixture/notes", payload: {} }), { code: "POLICY_DENIED" });
   assert.equal(f.requests.length, 0);
   assert.equal((await sendRaw(f, { ...appProfile, preview: true }, { method: "POST", version: "beta", path: "/beta/fixture/notes", payload: {} })).kind, "success");
+  assert.equal(f.requests.length, 1);
+});
+
+for (const [name, path, profile] of [
+  ["security pack", "/v1.0/security/alerts_v2/a", { ...appProfile, enabledPacks: ["security"] }],
+  ["files sensitive area", "/v1.0/drives/d/root", { ...appProfile, sensitiveAreas: ["files"] }],
+] as const) test(`direct raw sends still need the ${name}`, async () => {
+  const f = fixture({ handler: { status: 204, headers: {}, body: "" } });
+  await assert.rejects(sendRaw(f, appProfile, { method: "PATCH", version: "v1.0", path, payload: {} }), { code: "POLICY_DENIED" });
+  assert.equal(f.credentialCalls.length, 0);
+  assert.equal(f.requests.length, 0);
+  assert.equal((await sendRaw(f, profile, { method: "PATCH", version: "v1.0", path, payload: {} })).kind, "success");
   assert.equal(f.requests.length, 1);
 });
 

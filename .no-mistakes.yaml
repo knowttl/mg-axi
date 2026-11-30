@@ -33,14 +33,16 @@ review:
         logs and audit payloads. Full output never disables redaction.
     - path: "src/**/policy*.ts"
       instructions: |
-        Unknown operations fail closed. Raw writes, secret-returning operations
-        and beta writes stay blocked. Forced read-only always wins; read overrides
-        cannot broaden immutable tenant and operation write scope.
+        Unknown operations fail closed. Secret-returning operations and named beta
+        writes stay blocked. Raw api writes are open like reads per
+        docs/execution.md#raw-api-writes. Forced read-only always wins; read
+        overrides cannot broaden immutable tenant and operation write scope.
     - path: "src/**/write*.ts"
       instructions: |
-        Follow docs/execution.md: hand enablement, immutable scope, preview,
-        execute and confirmation gates, durable audit-before-send and no blind
-        replay after unknown outcomes. Do not assume universal ETags or rollback.
+        Follow docs/execution.md: named writes keep hand enablement, immutable
+        scope, preview, execute and confirmation gates, durable audit-before-send
+        and no blind replay after unknown outcomes; raw api writes use the raw-only
+        send path without those gates. Do not assume universal ETags or rollback.
 auto_fix:
   review: 1
   test: 3

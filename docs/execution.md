@@ -4,14 +4,7 @@
 
 Named writes use their configured operation allowlist.
 Captain decision (option B): raw reads accept any Graph path on v1.0 and beta through a session entrypoint, and the shipped inventory no longer limits raw reads.
-Raw writes require `rawWrites: true` and `writes.allowWrites: true` in the profile, with preview, `--execute`, exact path confirmation via `--confirm`, and journaling.
-They do not require an entry in `writes.operations`.
-Raw `$batch` requests are refused unless the profile also sets `rawBatch: true`.
-The raw write gates apply to the batch envelope.
-Each member is checked against resource, pack, preview and sensitive-area policies; mail members also receive mailbox checks, and delegated mail reads receive scope checks.
-Malformed requests and nested batches are refused, and failed or incomplete batch responses are not reported as successful.
-Batch response continuation links are replaced with `More results available; continuation omitted`, including links on nested collections.
-`MG_AXI_READ_ONLY=1` overrides both write opt-ins.
+`MG_AXI_READ_ONLY=1` overrides named write opt-in.
 WRITE-00 provides the shared [mutation coordinator](../src/mutations.ts).
 WRITE-01 ships the first named command (`entra group member add`); WRITE-02 adds the named `entra user update` account-state command; WRITE-03 adds the named `entra user revoke-sessions` session-revocation action; WRITE-04 adds the named `entra conditional-access policy update` command; WRITE-05 adds the named `entra risky-user dismiss` single-user action; MAIL-05 adds the gated `mail message tag`, `mail message flag` and `mail message mark` writes; MAIL-06 adds the gated `mail message move`, `mail message copy` and `mail message trash` (soft delete to Deleted Items only) writes; MAIL-07 adds the gated `mail folder create`, `mail folder delete` (empty custom folders only) and `mail category create` writes; MAIL-08 adds the gated `mail rule create`, `mail rule update` and `mail rule delete` (inbox only) writes. Each mail ID runs as its own coordinator call with a fresh read, journal intent and single send, sequentially, stopping at the first failed or unknown outcome with later targets not attempted. MAIL-09 adds the guarded `mail attachment save` and `mail message export` downloads through the coordinator download path: exact resource confirmation, journaled intent and outcome with redacted mailbox and resource IDs, a single fetch with no retries, refused redirects, and exclusive no-follow 0600 output capped at 50 MiB with partial files removed on failure; reference attachments are refused.
 All seventeen mutation commands use the shared production [mutation transport](../src/mutations.ts); the two guarded downloads travel on the separate binary transport through the same coordinator journal. Later families still ship independently with their own contracts.
@@ -36,7 +29,31 @@ When a nonempty accepted body is not valid JSON, mutation output includes a `res
 The warning contains no response content; read back the target before continuing and never replay the intent.
 Valid JSON and empty responses, including 204 responses, do not produce this warning.
 No mutation is automatically retried or replayed; an already reserved intent ID is refused even after an outcome was recorded.
+
+## Raw API writes
+
+`api post`, `api put`, `api patch` and `api delete` send one request immediately through a raw-only send path that bypasses the mutation coordinator.
+Raw writes require no `writes.allowWrites`, `writes.operations` entry, preview, confirmation or journal, and they never prompt.
+The CLI accepts `--execute` and `--confirm` for compatibility and ignores them.
+Profiles still accept `rawWrites` for compatibility, and it no longer enables raw writes.
+The sender enforces forced read-only before credential acquisition and again immediately before handing off to the transport, including in hosted and delegated runs.
+For accepted `MG_AXI_READ_ONLY` values, see [configuration](configuration.md).
+The CLI applies resource, pack and sensitive-area policy through the Graph session.
+Delegated CLI requests require explicit scopes with full `https://graph.microsoft.com/` names.
+Mail routes retain mailbox checks, and destinations must use the commercial Graph host and a valid path.
 Raw beta writes require a preview-enabled profile.
+Raw `$batch` requests require `POST` and a profile with `rawBatch: true`.
+Each batch member is checked against resource, pack, preview and sensitive-area policies; mail members also receive mailbox checks, and delegated mail reads receive scope checks.
+Malformed requests and nested batches are refused.
+The raw write output is `kind: success` with the HTTP `status` and `response` after applying the shared Graph redaction rules.
+Graph HTTP errors use the shared mutation error format.
+An accepted 2xx response with a nonempty invalid JSON body returns an empty `response` and the same `responseUnreadable` warning as named writes.
+For `$batch`, `kind: success` describes the envelope even if individual responses are missing or have non-2xx statuses.
+Match member responses to the request IDs and inspect each member status.
+The sender replaces `@odata.nextLink` and property-level `@odata.nextLink` values anywhere in a batch response with `More results available; continuation omitted`.
+If the transport fails after handoff without a usable HTTP status, the command reports `OUTCOME_UNKNOWN`.
+Read back the target before proceeding and never replay the request.
+Raw writes are sent without automatic retries.
 
 ## Read mechanics and source contracts
 

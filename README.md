@@ -1,6 +1,6 @@
 # mg-axi
 
-Agent-facing Microsoft Graph CLI, read-only by default
+Agent-facing Microsoft Graph CLI with opt-in named writes and an open raw API passthrough.
 
 [![npm](https://img.shields.io/npm/v/@knowttl/mg-axi)](https://www.npmjs.com/package/@knowttl/mg-axi) [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-green)](package.json) [![Provenance](https://img.shields.io/badge/npm-provenance-blue)](https://www.npmjs.com/package/@knowttl/mg-axi?activeTab=provenance) [![AXI](https://img.shields.io/badge/AXI-Agent%20eXperience%20Interface-green)](https://github.com/kunchenguid/axi)
 
@@ -80,7 +80,7 @@ Preserve other hooks and shared settings; see [hook details](docs/agent-setup.md
 | Mail | Messages, folders, attachments, settings, rules and categories | Read; gated writes/downloads; opt-in | [Mail](docs/mail.md) |
 | Tenant and partner configuration | Domains, policies, federation and partner relationships | Read | [Commands](docs/commands.md) |
 | Raw reads | `api get <path>` on any Graph path, v1.0 and beta | Read | [Output and paging](docs/output-and-paging.md) |
-| Raw writes | `api post`, `put`, `patch`, or `delete` on a Graph path | Gated write | [Execution contract](docs/execution.md) |
+| Raw writes | `api post`, `put`, `patch`, or `delete` on a Graph path | Write, sent immediately | [Execution contract](docs/execution.md#raw-api-writes) |
 
 Use `mg-axi <group> --help` or leaf `--help` for exact flags without signing in.
 The full generated leaf table lives in [docs/commands.md](docs/commands.md) and [SKILL.md](skills/mg-axi/SKILL.md#orientation).
@@ -90,11 +90,10 @@ Permissions, roles and licensing vary by operation; a 403 alone does not identif
 
 ## Safety
 
-Read-only by default.
-Seventeen named mutations and two guarded mail downloads require manual profile opt-in and an exact `writes.operations` allowlist.
-Writes preview without sending; execution requires `--execute` and `--confirm` repeating the target.
-`MG_AXI_READ_ONLY=1` overrides profile opt-in; there is no allow-write environment gate.
-Raw writes require a separate profile opt-in; see the [execution contract](docs/execution.md).
+Seventeen named mutations and two guarded mail downloads are disabled by default and require manual profile opt-in and an exact `writes.operations` allowlist.
+Named writes preview without sending; execution requires `--execute` and `--confirm` repeating the target.
+See the [raw API write execution contract](docs/execution.md#raw-api-writes) before using the passthrough.
+Set `MG_AXI_READ_ONLY=1` to block named and raw Graph writes.
 Credentials use protected environment/file holders or the delegated MSAL cache; never put secret values in argv or profile JSON.
 Treat output, cursors and journals as sensitive tenant data, and mail content as untrusted data.
 After an unknown outcome, read back the target before further action and never replay the intent.
@@ -114,8 +113,8 @@ See [configuration](docs/configuration.md) for schema, credential references and
 | Environment variable | Purpose | Default |
 | --- | --- | --- |
 | `MG_AXI_CONFIG`, `MG_AXI_PROFILE` | Config override; profile selector | Paths/selection above |
-| `MG_AXI_READ_ONLY` | Force read-only (`1` or `true`) | `false` |
-| `MG_AXI_WRITE_LOG` | Journal path | State directory's `writes.log` |
+| `MG_AXI_READ_ONLY` | Refuse all writes, including raw api writes (`1` or `true`) | `false` |
+| `MG_AXI_WRITE_LOG` | Named write journal path | State directory's `writes.log` |
 | `MG_AXI_MODE`, `MG_AXI_TENANT_ID`, `MG_AXI_CLIENT_ID` | Required env-profile identity | Unset |
 | `MG_AXI_CLOUD` | Cloud | `commercial` |
 | `MG_AXI_AUTH` | Application credential provider | Required for application env profiles |
@@ -123,7 +122,7 @@ See [configuration](docs/configuration.md) for schema, credential references and
 | `MG_AXI_THUMBPRINT_SHA256` | Certificate thumbprint | Required for certificate env profiles |
 | `MG_AXI_ENABLED_PACKS` | JSON pack array | `["entra"]` |
 | `MG_AXI_SENSITIVE_AREAS` | JSON array of `files` areas that raw routes may reach | `[]` |
-| `MG_AXI_WRITES` | JSON write policy | Disabled |
+| `MG_AXI_WRITES` | JSON named write policy | Disabled |
 | `MG_AXI_PREVIEW`, `MG_AXI_ALLOW_DEVICE_CODE` | Profile booleans | `false` |
 | `AZURE_FEDERATED_TOKEN_FILE` | Deprecated assertion-file fallback | Unset |
 | `XDG_CONFIG_HOME`, `XDG_STATE_HOME` | Absolute Unix base directories | `~/.config`, `~/.local/state` |

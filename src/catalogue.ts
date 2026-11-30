@@ -7,7 +7,7 @@ import { findOperation } from "./runtime-index.js";
 // Use INV-01 identities and evidence directly; discovery never grants access.
 const schema = JSON.parse(readFileSync(new URL("../inventory/schema.json", import.meta.url), "utf8"));
 export const API_VERSIONS: string[] = schema.$defs.version.enum;
-export const DESCRIPTION = "Inspect Microsoft Graph capabilities, read-only by default";
+export const DESCRIPTION = "Inspect Microsoft Graph capabilities; named writes are opt-in and raw api writes are open";
 
 type Flag = { description: string; value?: string; default?: string; required?: true };
 type Leaf = { path: string; description: string; flags: Record<string, Flag>; examples: string[]; operation?: string; positional?: { name: string; description: string } };
@@ -2828,13 +2828,13 @@ export const LEAVES: Leaf[] = [
   }, examples: ["mg-axi api get /users --scopes https://graph.microsoft.com/User.Read.All", "mg-axi api get /groups --odata '$filter=securityEnabled eq true&$top=5' --scopes https://graph.microsoft.com/GroupMember.Read.All", "mg-axi api get /users --cursor - --all --scopes https://graph.microsoft.com/User.Read.All < cursor.txt"] },
 ];
 
-for (const method of ["post", "put", "patch", "delete"]) LEAVES.push({ path: `api ${method}`, description: `Preview or execute a gated raw Graph ${method.toUpperCase()}`, positional: { name: "path", description: "Server-relative Graph path" }, flags: {
+for (const method of ["post", "put", "patch", "delete"]) LEAVES.push({ path: `api ${method}`, description: `Send a raw Graph ${method.toUpperCase()} immediately, with no write gate, preview or journal; MG_AXI_READ_ONLY=1 refuses it`, positional: { name: "path", description: "Server-relative Graph path" }, flags: {
   ...common,
   body: { value: "json", description: "JSON request body" },
   query: { value: "k=v&k2=v2", description: "Graph query parameters" },
   scopes: { value: "comma-separated-Graph-scopes", description: "Delegated Graph scopes" },
-  execute: { description: "Execute the previewed write" },
-  confirm: { value: "path", description: "Confirm the exact server-relative path" },
+  execute: { description: "Accepted for compatibility; raw writes are sent without a preview" },
+  confirm: { value: "path", description: "Accepted for compatibility; raw writes need no confirmation" },
 }, examples: [`mg-axi api ${method} /users/example --body '{}'`] });
 
 LEAVES.push({ path: "security hunting query", description: "Run one read-only Defender XDR KQL table pipeline from a file; requires the security pack and ThreatHunting.Read.All; no paging API exists", operation: "POST:/security/microsoft.graph.security.runHuntingQuery", flags: {
@@ -3031,7 +3031,7 @@ export function resolveCommand(argv: string[]): { leaf: Leaf; flags: Record<stri
     const help = leafHelp(leaf);
     const verb = words[1];
     if (verb === undefined) throw new AxiError("unknown or incomplete command", "VALIDATION_ERROR", [nearestGroupHelp(words)]);
-    if (verb.toLowerCase() !== "get") throw new AxiError(`mg-axi api serves reviewed GET reads only; got api ${verb}`, "VALIDATION_ERROR", [help]);
+    if (verb.toLowerCase() !== "get") throw new AxiError(`mg-axi api supports get, post, put, patch and delete; got api ${verb}`, "VALIDATION_ERROR", [help]);
     if (words.length < 3 || words[2]!.startsWith("-")) throw new AxiError("missing path for `mg-axi api get`", "VALIDATION_ERROR", ["Example: mg-axi api get /users --scopes https://graph.microsoft.com/User.Read.All", help]);
     if (words.length > 3) throw new AxiError(`unexpected argument \`${words[3]}\` for \`mg-axi api get\``, "VALIDATION_ERROR", ["Pass one path before flags: mg-axi api get <path> [--odata 'k=v']", help]);
     positional = words[2];

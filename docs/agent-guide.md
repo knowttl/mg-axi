@@ -69,10 +69,11 @@ Account update, revoke-sessions, member add, risk dismiss, policy update and mai
 They preview by default but execution requires profile write opt-in, an exact operation allowlist, `--execute` and target `--confirm`.
 Mail attachment save and message export persist sensitive files and require write gates despite reading Graph.
 Profile create, auth login and setup hooks change local configuration, caches or integrations; keep provisioning outside the read allowlist.
-Set `MG_AXI_READ_ONLY=1` to override write opt-in.
-`api post`, `api put`, `api patch` and `api delete` are admitted on v1.0 and beta paths when the profile sets `rawWrites: true` and `writes.allowWrites: true`.
-They preview by default, then need `--execute`, exact path `--confirm` and the write journal; they do not need a `writes.operations` entry.
-Raw beta writes also need a preview-enabled profile; named beta writes stay blocked.
+`api post`, `api put`, `api patch` and `api delete` send writes as freely as `api get` reads, on v1.0 and on beta with a preview-enabled profile.
+They need no write opt-in, `writes.operations` entry, preview, `--execute`, `--confirm` or journal, so never put them in a read allowlist.
+`$batch` still needs `rawBatch: true`, and pack and sensitive-area policy still applies.
+Set `MG_AXI_READ_ONLY=1` to refuse every write, raw or named; unset or `0` leaves raw writes open.
+Named beta writes stay blocked.
 
 See [output channels and response diagnostics](output-and-paging.md#response-diagnostics).
 Exit 0 means success/help/no-op, 1 operational failure (including incomplete hunting), 2 invalid usage.

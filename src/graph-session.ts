@@ -897,17 +897,19 @@ export class GraphSession {
     return mailboxes;
   }
 
-  async rawWrite(args: { profile: AnyProfile; method: import("./mutations.js").MutationMethod; version: string; path: string; query?: string; payload?: unknown; execute?: boolean; confirm?: string; scopes?: string[]; transport: import("./mutations.js").MutationTransport; journalPath?: string }): Promise<import("./mutations.js").MutationResult> {
-    const operation = rawReadOperation(args.version, args.path);
-    const profile = validateProfile(args.profile, this.files);
+  authorizeRawWrite(profile: AnyProfile, version: string, path: string, scopes: string[] | undefined): void {
+    const operation = rawReadOperation(version, path);
+    const validated = validateProfile(profile, this.files);
     const checked = sessionOperation({ operation, raw: true });
     const segments = policySegments(checked.path);
-    this.authorizePolicy(profile, checked, segments.length === 1 && segments[0] === "$batch");
-    if (profile.mode === "delegated" && (!args.scopes?.length || args.scopes.some(scope => !scope.startsWith(`https://${GRAPH_HOST}/`)))) throw new AxiError("Raw writes need explicit Graph scopes", "VALIDATION_ERROR");
-    if (profile.mode === "application" && args.scopes !== undefined) throw new AxiError("Application profiles cannot specify delegated scopes", "VALIDATION_ERROR");
-    const { createMutationCoordinator } = await import("./mutations.js");
-    const coordinator = createMutationCoordinator({ profile, delegated: this.deps.delegated, application: this.deps.application, transport: args.transport, journalPath: args.journalPath, files: this.files });
-    return coordinator.execute({ raw: true, operation: "mg.api.raw", method: args.method, version: args.version, path: `/${args.version}${args.path}`, query: args.query, effect: "disruptive", target: args.path, payload: args.payload }, { execute: args.execute, confirm: args.confirm, scopes: args.scopes, readState: () => undefined });
+    this.authorizePolicy(validated, checked, segments.length === 1 && segments[0] === "$batch");
+    if (validated.mode === "delegated" && (!scopes?.length || scopes.some(scope => !scope.startsWith(`https://${GRAPH_HOST}/`)))) throw new AxiError("Raw writes need explicit Graph scopes", "VALIDATION_ERROR");
+    if (validated.mode === "application" && scopes !== undefined) throw new AxiError("Application profiles cannot specify delegated scopes", "VALIDATION_ERROR");
+  }
+
+  async rawWrite(args: { profile: AnyProfile; method: import("./mutations.js").MutationMethod; version: string; path: string; query?: string; payload?: unknown; scopes?: string[]; transport: import("./mutations.js").MutationTransport }): Promise<import("./mutations.js").RawMutationResult> {
+    const { sendRawMutation } = await import("./mutations.js");
+    return sendRawMutation({ profile: args.profile, delegated: this.deps.delegated, application: this.deps.application, transport: args.transport, files: this.files, scopes: args.scopes, request: { method: args.method, version: args.version, path: `/${args.version}${args.path}`, query: args.query, payload: args.payload } });
   }
 
   cursorQuery(operation: SessionOperation, cursor: string): Readonly<Record<string, string>> {

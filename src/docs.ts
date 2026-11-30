@@ -115,10 +115,6 @@ const READ_AREA_LABELS: Array<[string, string]> = [
 // Short outcome labels for the shipped gated writes, keyed by leaf path.
 // A new write leaf without an entry here throws for the same reason.
 const WRITE_LABELS: Record<string, string> = {
-  "api post": "raw POST",
-  "api put": "raw PUT",
-  "api patch": "raw PATCH",
-  "api delete": "raw DELETE",
   "entra user update": "account enable/disable",
   "entra user revoke-sessions": "session revocation",
   "entra group member add": "group-membership add",
@@ -150,7 +146,7 @@ function skillReadAreas(): string[] {
 }
 
 export function skillWriteLabels(): string[] {
-  return LEAVES.filter(leaf => leafEffect(leaf) === "write").map(leaf => {
+  return LEAVES.filter(leaf => leaf.operation !== undefined && leafEffect(leaf) === "write").map(leaf => {
     const label = WRITE_LABELS[leaf.path];
     if (!label) throw new Error(`SKILL.md has no write label for write leaf: ${leaf.path}`);
     return label;
@@ -163,7 +159,7 @@ export function skillWriteLabels(): string[] {
 export function skillDescription(): string {
   const areas = skillReadAreas();
   const writes = skillWriteLabels();
-  return `Inspect Microsoft Graph ${areas.join(", ")} and run ${writes.length} gated writes (${writes.join(", ")}) through token-efficient TOON output.`;
+  return `Inspect Microsoft Graph ${areas.join(", ")} and run ${writes.length} gated writes (${writes.join(", ")}) plus ungated raw api writes through token-efficient TOON output.`;
 }
 
 // Base next-step hints printed by the no-args home view. The two leading entries mirror the
@@ -186,10 +182,6 @@ function mailPackSummary(): string[] {
   ];
 }
 
-// The full installable skill. Durable guidance only: read-only by default,
-// writes need preview plus typed confirmation, no secrets in output, the
-// profile/auth model, offline tests. Long walkthroughs live in leaf --help
-// and docs/ instead.
 export function commandDocument(): string {
   return [
     "# Command reference",
@@ -332,7 +324,7 @@ export function skillDocument(): string {
     "`security hunting query --file <kql>` requires an explicit security pack in enabledPacks and admin-consented ThreatHunting.Read.All (delegated or application); existing Entra grants do not supply it.",
     "Hunting parses KQL locally before the read-only allowlist and credentials. VALIDATION_ERROR (exit 2) includes up to five positioned diagnostics without query excerpts or quoted literals. Parsing does not check table/column availability, types or permissions. Recognized Graph 400 errors expose only the error class and line/column; unknown shapes remain opaque. Server error fixtures are synthetic, unverified live.",
     "Hunting accepts one restricted table pipeline, never inline KQL, statements, control commands, subqueries or plugins. Default --timespan P1D (maximum 30 days), --limit 100 (maximum 10000); no server cursor exists. --full only removes 500-character text truncation, never redaction or bounds. See [hunting reference](https://github.com/knowttl/mg-axi/blob/main/docs/security-hunting.md) for the accepted operators and functions.",
-    "The generated [command table](#orientation) lists named and raw writes through the gated mutation coordinator; raw writes also require the raw-write capability opt-in.",
+    "The generated [command table](#orientation) lists named writes through the gated mutation coordinator and the raw `api post`, `api put`, `api patch` and `api delete` writes, which are sent immediately with no write gate, preview, confirmation or journal; route, beta and `$batch` policy still applies, and an explicitly set `MG_AXI_READ_ONLY=1` refuses them.",
     "See [write reference](https://github.com/knowttl/mg-axi/blob/main/docs/writes.md) for write usage, execution gates, identity pinning, permissions, target-role hierarchy and write configuration.",
     "",
     "Run commands non-interactively as `npx -y @knowttl/mg-axi ...`: no global install needed and no interactive prompts.",
@@ -492,10 +484,11 @@ Account update, revoke-sessions, member add, risk dismiss, policy update and mai
 They preview by default but execution requires profile write opt-in, an exact operation allowlist, \`--execute\` and target \`--confirm\`.
 Mail attachment save and message export persist sensitive files and require write gates despite reading Graph.
 Profile create, auth login and setup hooks change local configuration, caches or integrations; keep provisioning outside the read allowlist.
-Set \`MG_AXI_READ_ONLY=1\` to override write opt-in.
-\`api post\`, \`api put\`, \`api patch\` and \`api delete\` are admitted on v1.0 and beta paths when the profile sets \`rawWrites: true\` and \`writes.allowWrites: true\`.
-They preview by default, then need \`--execute\`, exact path \`--confirm\` and the write journal; they do not need a \`writes.operations\` entry.
-Raw beta writes also need a preview-enabled profile; named beta writes stay blocked.
+\`api post\`, \`api put\`, \`api patch\` and \`api delete\` send writes as freely as \`api get\` reads, on v1.0 and on beta with a preview-enabled profile.
+They need no write opt-in, \`writes.operations\` entry, preview, \`--execute\`, \`--confirm\` or journal, so never put them in a read allowlist.
+\`$batch\` still needs \`rawBatch: true\`, and pack and sensitive-area policy still applies.
+Set \`MG_AXI_READ_ONLY=1\` to refuse every write, raw or named; unset or \`0\` leaves raw writes open.
+Named beta writes stay blocked.
 
 See [output channels and response diagnostics](output-and-paging.md#response-diagnostics).
 Exit 0 means success/help/no-op, 1 operational failure (including incomplete hunting), 2 invalid usage.
@@ -700,7 +693,7 @@ export function capabilityDocument(): string {
     "## Counts",
     "",
     `- implemented read leaves: ${readCount} (${readLeaves.length} named Graph reads plus raw api get, configured home and doctor health check)`,
-    `- implemented write leaves: ${writeLeaves.length + rawWriteLeaves.length} (${writeLeaves.length} named gated mutations below, ${rawWriteLeaves.length} raw write methods)`,
+    `- implemented write leaves: ${writeLeaves.length + rawWriteLeaves.length} (${writeLeaves.length} named gated mutations below, ${rawWriteLeaves.length} ungated raw write methods)`,
     `- local leaves: ${localCount} (profile, config, auth, login alias and setup views)`,
     "",
     ...mailPackSummary(),

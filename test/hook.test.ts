@@ -1,4 +1,4 @@
-import { record } from "./fixtures/typed.ts";
+import { record, records } from "./fixtures/typed.ts";
 // Session-start hook: local-only summary, setup installer and argv strictness.
 // Every journey runs the packaged binaries against disposable homes and
 // configs; no test signs in or contacts Graph. The fetch poison-pill run
@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { decode } from "@toon-format/toon";
 import { LEAVES } from "../dist/catalogue.js";
 import { hookSummary } from "../dist/hook.js";
 import { PrivateFiles } from "../dist/private-file.js";
@@ -66,6 +67,9 @@ test("hook summarizes configured profiles with tenant, auth, writes, version and
     const result = runHook(env);
     assert.equal(result.status, 0);
     assert.equal(result.stderr, "");
+    const summary = record(decode(result.stdout));
+    assert.equal(summary.rawWrites, "enabled");
+    assert.deepEqual(records(summary.profiles).map(profile => profile.namedWrites), ["disabled", "disabled"]);
     for (const fragment of ["configured", version, "soc", "batch", tenant, "client-credentials", "disabled", "mg-axi doctor"]) {
       assert.match(result.stdout, new RegExp(fragment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), `missing ${fragment}:\n${result.stdout}`);
     }
@@ -109,7 +113,13 @@ test("hook surfaces hand-enabled write operations from the profile", () => {
     writeFileSync(config, JSON.stringify(stored));
     const result = runHook(env);
     assert.equal(result.status, 0);
-    assert.match(result.stdout, /ENTRA_USER_UPDATE/);
+    const summary = record(decode(result.stdout));
+    assert.equal(records(summary.profiles).find(profile => profile.name === "soc")?.namedWrites, "ENTRA_USER_UPDATE");
+    const readOnly = runHook({ ...env, MG_AXI_READ_ONLY: "TRUE" });
+    assert.equal(readOnly.status, 0);
+    const readOnlySummary = record(decode(readOnly.stdout));
+    assert.equal(readOnlySummary.rawWrites, "disabled");
+    assert.deepEqual(records(readOnlySummary.profiles).map(profile => profile.namedWrites), ["disabled", "disabled"]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

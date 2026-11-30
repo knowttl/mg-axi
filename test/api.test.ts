@@ -234,21 +234,16 @@ test("temporary access passes are redacted in raw reads and write responses", as
   assert.deepEqual(result, { kind: "success", status: 201, response: { id: "tap", temporaryAccessPass: "***redacted***" } });
 });
 
-for (const path of ["/$batch", "/%24batch"]) test(`raw batch ${path} is refused before transport`, async () => {
-  const f = fixture();
-  const session = new GraphSession(f.deps);
-  let sent = false;
-  await assert.rejects(session.rawWrite({ profile: delegatedProfile, method: "POST", version: "v1.0", path, scopes: ["https://graph.microsoft.com/Mail.ReadWrite.Shared"], payload: { requests: [{ id: "1", method: "PATCH", url: "/users/other/messages/a" }] }, transport: async () => { sent = true; return { status: 200, headers: {}, body: "{}" }; } }), error => record(error).code === "POLICY_DENIED");
-  assert.equal(sent, false);
-  assert.equal(f.credentialCalls.length, 0);
-});
-
-for (const path of ["/$batch", "/%24batch"]) test(`raw batch ${path} is sent when the profile sets rawBatch`, async () => {
+for (const path of ["/$batch", "/%24batch"]) test(`raw batch ${path} requires rawBatch before credentials or transport`, async () => {
   const f = fixture();
   const session = new GraphSession(f.deps);
   const payload = { requests: [{ id: "1", method: "GET", url: "/users?$skiptoken=opaque-value&$top=5" }] };
   const sent: { method: string; url: string; body?: string }[] = [];
-  const result = await session.rawWrite({ profile: { ...appProfile, rawBatch: true }, method: "POST", version: "v1.0", path, payload, transport: async request => { sent.push(request); return { status: 200, headers: {}, body: JSON.stringify({ responses: [{ id: "1", status: 200 }] }) }; } });
+  const args = { profile: appProfile, method: "POST" as const, version: "v1.0", path, payload, transport: async (request: (typeof sent)[number]) => { sent.push(request); return json(200, { responses: [{ id: "1", status: 200 }] }); } };
+  await assert.rejects(session.rawWrite(args), { code: "POLICY_DENIED" });
+  assert.equal(f.credentialCalls.length, 0);
+  assert.equal(sent.length, 0);
+  const result = await session.rawWrite({ ...args, profile: { ...appProfile, rawBatch: true } });
   assert.deepEqual(result, { kind: "success", status: 200, response: { responses: [{ id: "1", status: 200 }] } });
   assert.equal(sent.length, 1);
   assert.equal(sent[0]!.method, "POST");
@@ -398,6 +393,28 @@ test("raw writes are sent without write opt-in, preview, confirmation or journal
     else process.env.MG_AXI_WRITE_LOG = previous;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("raw writes report an unknown outcome after transport loses the response", async () => {
+  const f = fixture();
+  const session = new GraphSession(f.deps);
+  let sends = 0;
+  await assert.rejects(session.rawWrite({
+    profile: appProfile,
+    method: "POST",
+    version: "v1.0",
+    path: "/users",
+    payload: {},
+    transport: async () => {
+      sends++;
+      throw new TypeError("socket closed before the response finished");
+    },
+  }), error => {
+    assert.equal(record(error).code, "OUTCOME_UNKNOWN");
+    assert.match(strings(record(error).suggestions).join(" "), /read back the target/i);
+    return true;
+  });
+  assert.equal(sends, 1);
 });
 
 for (const value of ["1", "true", "TRUE"]) test(`MG_AXI_READ_ONLY=${value} refuses raw writes before credentials`, async () => {

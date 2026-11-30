@@ -495,8 +495,14 @@ export async function sendRawMutation(args: {
       ...(scopes !== undefined ? { scopes } : {}),
     });
   } catch (error) {
+    if (mutationNotSent(error)) throw error;
     const httpStatus = mutationHttpStatus(error);
-    if (httpStatus > 0 && mutationAccepted(error)) return { kind: "success", status: httpStatus, response: {}, responseUnreadable: { code: "RESPONSE_INVALID", httpStatus } };
+    if (httpStatus === 0) {
+      throw new AxiError("The raw mutation may have been applied", "OUTCOME_UNKNOWN", [
+        "Read back the target before doing anything else; never replay this request",
+      ]);
+    }
+    if (mutationAccepted(error)) return { kind: "success", status: httpStatus, response: {}, responseUnreadable: { code: "RESPONSE_INVALID", httpStatus } };
     throw error;
   }
   return { kind: "success", status: sent.status, response: batch ? removeBatchContinuations(sent.body) : sent.body };

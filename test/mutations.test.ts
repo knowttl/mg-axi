@@ -12,7 +12,7 @@ import { ApplicationAuth } from "../dist/app-auth.js";
 import { DelegatedAuth } from "../dist/auth.js";
 import { LEAVES } from "../dist/catalogue.js";
 import { runApiGet } from "../dist/api.js";
-import { createMutationCoordinator, createMutationSender } from "../dist/mutations.js";
+import { createMutationCoordinator, createMutationSender, sendRawMutation } from "../dist/mutations.js";
 import { PrivateFiles } from "../dist/private-file.js";
 
 // Skipped on Windows pending a fix for a pending-promise hang tracked as follow-up mg-win-hang-followup.
@@ -84,36 +84,60 @@ async function withEnv<T>(key: string, value: string | undefined, action: () => 
 
 const readState = (current: unknown = { notes: ["previous synthetic note"] }) => async () => current;
 
-for (const scenario of [
-  { name: "successful", body: { responses: [{ id: "2", status: 200, body: { id: "two" } }, { id: "1", status: 204 }] }, kind: "success", outcome: "SUCCESS" },
-  { name: "failed", body: { responses: [{ id: "1", status: 403, body: { error: { code: "Authorization_RequestDenied", message: "Access denied" } } }, { id: "2", status: 404, body: { error: { code: "Request_ResourceNotFound", message: "Resource not found" } } }] }, kind: "failed", outcome: "FAILED" },
-  { name: "partially successful", body: { responses: [{ id: "1", status: 204 }, { id: "2", status: 403, body: { error: { code: "Authorization_RequestDenied", message: "Access denied" } } }] }, kind: "unknown", outcome: "OUTCOME_UNKNOWN" },
-  { name: "incomplete", body: { responses: [{ id: "1", status: 204 }] }, kind: "unknown", outcome: "OUTCOME_UNKNOWN" },
-  { name: "unreadable", body: "invalid", kind: "unknown", outcome: "OUTCOME_UNKNOWN" },
-] as const) {
-  test(`raw batch records ${scenario.name} outcomes`, async () => {
-    const f = fixture({ handler: { status: 200, headers: {}, body: scenario.body === "invalid" ? "{" : JSON.stringify(scenario.body) } });
-    const profile = { ...enabledApp, rawWrites: true, rawBatch: true };
-    const result = await f.coordinator(profile).execute({ raw: true, operation: "mg.api.raw", method: "POST", version: "v1.0", path: "/v1.0/%24batch", effect: "write", target: "$batch", payload: { requests: [{ id: "1", method: "PATCH", url: "/users/one", body: { displayName: "One" }, headers: { "Content-Type": "application/json" } }, { id: "2", method: "GET", url: "/users/two" }] } }, { readState: readState(), execute: true });
-    assert.equal(result.kind, scenario.kind);
-    assert.equal(journal(f.journalPath)[1]!.outcome, scenario.outcome);
-    assert.equal(f.requests.length, 1);
-    if (scenario.body !== "invalid") assert.deepEqual("response" in result && result.response, scenario.body);
-  });
+function sendRaw(f: ReturnType<typeof fixture>, profile: AnyProfile, request: Parameters<typeof sendRawMutation>[0]["request"], scopes?: string[]) {
+  return sendRawMutation({ profile, delegated: f.delegated, application: f.application, transport: f.transport, request, ...(scopes ? { scopes } : {}) });
 }
 
-for (const [name, secondStatus, kind] of [["success", 200, "success"], ["mixed", 503, "unknown"]] as const) {
-  test(`raw batch ${name} indicates omitted continuations`, async () => {
-    const secondBody = secondStatus === 200 ? { id: "b" } : { error: { code: "ServiceUnavailable", message: "Service unavailable" } };
-    const body = { responses: [{ id: "1", status: 200, body: { value: [{ id: "a", members: [], "members@odata.nextLink": "https://graph.microsoft.com/v1.0/groups/a/members?$skiptoken=nested-secret" }], "@odata.nextLink": "https://graph.microsoft.com/v1.0/groups?$skiptoken=opaque-secret" } }, { id: "2", status: secondStatus, body: secondBody }] };
-    const f = fixture({ handler: { status: 200, headers: {}, body: JSON.stringify(body) } });
-    const profile = { ...enabledApp, rawWrites: true, rawBatch: true };
-    const result = await f.coordinator(profile).execute({ raw: true, operation: "mg.api.raw", method: "POST", version: "v1.0", path: "/v1.0/$batch", effect: "write", target: "$batch", payload: { requests: [{ id: "1", method: "GET", url: "/groups?$expand=members" }, { id: "2", method: "GET", url: "/users/b" }] } }, { readState: readState(), execute: true });
-    assert.equal(result.kind, kind);
-    assert.deepEqual("response" in result && result.response, { responses: [{ id: "1", status: 200, body: { value: [{ id: "a", members: [], "members@odata.nextLink": "More results available; continuation omitted" }], "@odata.nextLink": "More results available; continuation omitted" } }, { id: "2", status: secondStatus, body: secondBody }] });
-    assert.doesNotMatch(JSON.stringify(result), /opaque-secret|nested-secret/);
-  });
-}
+test("raw writes are sent with no write opt-in, preview, confirmation or journal", async () => {
+  const f = fixture({ handler: { status: 201, headers: {}, body: JSON.stringify({ id: "note-1" }) } });
+  const result = await withEnv("MG_AXI_WRITE_LOG", f.journalPath, () => sendRaw(f, appProfile, { method: "POST", version: "v1.0", path: "/v1.0/fixture/notes", query: "$select=id", payload: { text: "synthetic" } }));
+  assert.deepEqual(result, { kind: "success", status: 201, response: { id: "note-1" } });
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0]!.method, "POST");
+  assert.equal(f.requests[0]!.url, "https://graph.microsoft.com/v1.0/fixture/notes?%24select=id");
+  assert.equal(f.requests[0]!.body, JSON.stringify({ text: "synthetic" }));
+  assert.throws(() => readFileSync(f.journalPath), { code: "ENOENT" });
+});
+
+test("forced read-only refuses raw writes before credentials and transport", async () => {
+  const f = fixture();
+  await assert.rejects(withEnv("MG_AXI_READ_ONLY", "true", () => sendRaw(f, appProfile, { method: "DELETE", version: "v1.0", path: "/v1.0/fixture/notes/1" })), { code: "WRITES_DISABLED" });
+  assert.equal(f.credentialCalls.length, 0);
+  assert.equal(f.requests.length, 0);
+});
+
+test("raw beta writes need a preview-enabled profile", async () => {
+  const f = fixture();
+  await assert.rejects(sendRaw(f, appProfile, { method: "POST", version: "beta", path: "/beta/fixture/notes", payload: {} }), { code: "VALIDATION_ERROR" });
+  assert.equal(f.requests.length, 0);
+  assert.equal((await sendRaw(f, { ...appProfile, preview: true }, { method: "POST", version: "beta", path: "/beta/fixture/notes", payload: {} })).kind, "success");
+  assert.equal(f.requests.length, 1);
+});
+
+test("raw batch is refused unless the profile sets rawBatch", async () => {
+  const f = fixture();
+  await assert.rejects(sendRaw(f, appProfile, { method: "POST", version: "v1.0", path: "/v1.0/$batch", payload: { requests: [{ id: "1", method: "GET", url: "/users" }] } }), { code: "POLICY_DENIED" });
+  assert.equal(f.credentialCalls.length, 0);
+  assert.equal(f.requests.length, 0);
+});
+
+test("raw batch returns member statuses as Graph sent them", async () => {
+  const body = { responses: [{ id: "1", status: 204 }, { id: "2", status: 403, body: { error: { code: "Authorization_RequestDenied", message: "Access denied" } } }] };
+  const f = fixture({ handler: { status: 200, headers: {}, body: JSON.stringify(body) } });
+  const payload = { requests: [{ id: "1", method: "PATCH", url: "/users/one", body: { displayName: "One" }, headers: { "Content-Type": "application/json" } }, { id: "2", method: "GET", url: "/users/two" }] };
+  const result = await sendRaw(f, { ...appProfile, rawBatch: true }, { method: "POST", version: "v1.0", path: "/v1.0/%24batch", payload });
+  assert.deepEqual(result, { kind: "success", status: 200, response: body });
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(JSON.parse(f.requests[0]!.body!), payload);
+});
+
+test("raw batch indicates omitted continuations", async () => {
+  const body = { responses: [{ id: "1", status: 200, body: { value: [{ id: "a", members: [], "members@odata.nextLink": "https://graph.microsoft.com/v1.0/groups/a/members?$skiptoken=nested-secret" }], "@odata.nextLink": "https://graph.microsoft.com/v1.0/groups?$skiptoken=opaque-secret" } }] };
+  const f = fixture({ handler: { status: 200, headers: {}, body: JSON.stringify(body) } });
+  const result = await sendRaw(f, { ...appProfile, rawBatch: true }, { method: "POST", version: "v1.0", path: "/v1.0/$batch", payload: { requests: [{ id: "1", method: "GET", url: "/groups?$expand=members" }] } });
+  assert.deepEqual(result.response, { responses: [{ id: "1", status: 200, body: { value: [{ id: "a", members: [], "members@odata.nextLink": "More results available; continuation omitted" }], "@odata.nextLink": "More results available; continuation omitted" } }] });
+  assert.doesNotMatch(JSON.stringify(result), /opaque-secret|nested-secret/);
+});
 
 for (const request of [
   { id: "1", method: "GET", url: "/users/other/messages" },
@@ -126,19 +150,24 @@ for (const request of [
 ]) {
   test(`raw batch denies ${JSON.stringify(request)} before transport`, async () => {
     const f = fixture();
-    const profile = { ...enabledApp, rawWrites: true, rawBatch: true };
-    await assert.rejects(f.coordinator(profile).execute({ raw: true, operation: "mg.api.raw", method: "POST", version: "v1.0", path: "/v1.0/$batch", effect: "write", target: "$batch", payload: { requests: [request] } }, { readState: readState(), execute: true }), { code: "POLICY_DENIED" });
+    await assert.rejects(sendRaw(f, { ...appProfile, rawBatch: true }, { method: "POST", version: "v1.0", path: "/v1.0/$batch", payload: { requests: [request] } }), { code: "POLICY_DENIED" });
     assert.equal(f.requests.length, 0);
-    assert.equal(journal(f.journalPath)[1]!.outcome, "POLICY_DENIED");
   });
 }
 
 test("raw batch rejects a delegated request for another mailbox", async () => {
   const f = fixture();
-  const profile: DelegatedProfile = { ...enabledDelegated, enabledPacks: ["entra", "mail"], rawWrites: true, rawBatch: true };
-  await assert.rejects(f.coordinator(profile).execute({ raw: true, operation: "mg.api.raw", method: "POST", version: "v1.0", path: "/v1.0/$batch", effect: "write", target: "$batch", payload: { requests: [{ id: "1", method: "GET", url: "/users/other/messages" }] } }, { readState: readState(), execute: true, scopes: ["https://graph.microsoft.com/Mail.ReadBasic"] }), { code: "POLICY_DENIED" });
+  const profile: DelegatedProfile = { ...delegatedProfile, enabledPacks: ["entra", "mail"], rawBatch: true };
+  await assert.rejects(sendRaw(f, profile, { method: "POST", version: "v1.0", path: "/v1.0/$batch", payload: { requests: [{ id: "1", method: "GET", url: "/users/other/messages" }] } }, ["https://graph.microsoft.com/Mail.ReadBasic"]), { code: "POLICY_DENIED" });
   assert.equal(f.requests.length, 0);
-  assert.equal(journal(f.journalPath)[1]!.outcome, "POLICY_DENIED");
+});
+
+test("opening raw writes leaves named writes outside the operation allowlist gated", async () => {
+  const f = fixture();
+  const profile = { ...appProfile, rawWrites: true, rawBatch: true, writes: { allowWrites: true, operations: [] } };
+  await assert.rejects(f.coordinator(profile).execute(mutation, { readState: readState(), execute: true }), { code: "OPERATION_NOT_WRITABLE" });
+  await assert.rejects(f.coordinator({ ...appProfile, rawWrites: true }).execute(mutation, { readState: readState(), execute: true }), { code: "WRITES_DISABLED" });
+  assert.equal(f.requests.length, 0);
 });
 
 test("the audit journal honors the coordinator files instead of host defaults", async () => {

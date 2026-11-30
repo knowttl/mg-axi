@@ -149,8 +149,8 @@ test("setup capability prose lists the shipped read families from the catalogue"
   const home = dir();
   try {
     const output = record(decode(runPlain(["setup"], home).stdout));
-    assert.match(outputText(record(output.capabilities).api), /raw api get and 21 gated writes/);
-    assert.match(outputText(record(output.capabilities).api), /raw POST, raw PUT, raw PATCH, raw DELETE/);
+    assert.match(outputText(record(output.capabilities).api), /raw api get, ungated raw api post, put, patch and delete, and 17 gated writes/);
+    assert.doesNotMatch(outputText(record(output.capabilities).api), /raw POST/);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 

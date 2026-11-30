@@ -31,7 +31,7 @@ mg-axi api get /groups --profile soc --odata '$filter=securityEnabled eq true&$t
 ```
 
 Raw reads accept any server-relative Graph path on the v1.0 or beta endpoint; the inventory no longer limits raw access.
-For raw write gates, see the [execution contract](execution.md).
+Raw writes are sent without write gates; see the [execution contract](execution.md#raw-api-writes).
 Pass raw query parameters with `--query 'key=value&key2=value2'`; keep the path free of query strings.
 Beta raw reads need a preview profile, and the explicit delegated scopes must be full `https://graph.microsoft.com/` names.
 Raw requests remain subject to pack and sensitive-resource policy: mail routes require the mail pack and mailbox authorization, mail downloads use the guarded coordinator, and file-sensitive routes are blocked unless the profile lists `files` in `sensitiveAreas`.

@@ -44,14 +44,12 @@ export type MutationEffect = "write" | "disruptive";
 // Named handlers bind reviewed mutations to this shape; the operation must
 // fall inside the profile's configured scope.
 export type MutationDefinition = {
-  raw?: boolean;
   operation: string;
   method: MutationMethod;
   /** Graph version the path is bound to; only v1.0 mutates, beta fails closed. */
   version: string;
   /** Literal server-relative path, already including the version segment. */
   path: string;
-  query?: string;
   effect: MutationEffect;
   target: string;
   payload?: unknown;
@@ -85,6 +83,16 @@ export type MutationExecuteOptions = {
   isDuplicate?: (error: unknown) => boolean;
   intentId?: string;
 };
+
+export type RawMutationRequest = {
+  method: MutationMethod;
+  version: string;
+  path: string;
+  query?: string;
+  payload?: unknown;
+};
+
+export type RawMutationResult = { kind: "success"; status: number; response: unknown; responseUnreadable?: { code: "RESPONSE_INVALID"; httpStatus: number } };
 
 export type MutationResult =
   | { kind: "dry-run"; preview: MutationPreview }
@@ -423,20 +431,75 @@ function serialize(value: unknown): string | undefined {
   }
 }
 
-function redactQuery(query: string): string {
-  const safe = new URLSearchParams();
-  for (const [key, value] of new URLSearchParams(query)) {
-    const redacted = redactGraphValue({ [key]: value }) as Record<string, unknown>;
-    safe.append(key, typeof redacted[key] === "string" ? redacted[key] as string : "***redacted***");
-  }
-  return safe.toString();
-}
-
 function removeBatchContinuations(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(removeBatchContinuations);
   if (value === null || typeof value !== "object") return value;
   return Object.fromEntries(Object.entries(value).map(([key, child]) => [key,
     key.toLowerCase().endsWith("@odata.nextlink") ? "More results available; continuation omitted" : removeBatchContinuations(child)]));
+}
+
+function isRawBatch(path: string): boolean {
+  const parts = path.split("/");
+  return parts.length === 3 && decodeURIComponent(parts[2]!).toLowerCase() === "$batch";
+}
+
+function rawMutationUrl(request: RawMutationRequest, rawBatch: boolean): string {
+  const prefix = `/${request.version}/`;
+  const parts = request.path.split("/");
+  if (!request.path.startsWith(prefix) || parts.slice(1).some(part => !part || part === "." || part === "..") || /[\s\x00-\x1f\x7f\\?#]/.test(request.path)) throw new AxiError("Invalid raw mutation path", "VALIDATION_ERROR");
+  for (const part of parts.slice(2)) {
+    let decoded: string;
+    try { decoded = decodeURIComponent(part); } catch { throw new AxiError("Invalid mutation path encoding", "VALIDATION_ERROR"); }
+    if (decoded === "." || decoded === ".." || /[\/\\\x00-\x1f\x7f]/.test(decoded)) throw new AxiError("Invalid raw mutation path", "VALIDATION_ERROR");
+  }
+  if (isRawBatch(request.path) && !rawBatch) throw new AxiError("Raw batch requests cannot be authorized", "POLICY_DENIED");
+  if (request.query !== undefined && (!request.query || /[\x00-\x1f\x7f]/.test(request.query) || request.query.split("&").some(pair => !pair.includes("=") || pair.startsWith("=")))) throw new AxiError("Invalid raw mutation query", "VALIDATION_ERROR");
+  const query = request.query === undefined ? "" : `?${new URLSearchParams(request.query).toString()}`;
+  const url = `https://${GRAPH_HOST}${request.path}${query}`;
+  assertMutationDestination(url);
+  return url;
+}
+
+export async function sendRawMutation(args: {
+  profile: AnyProfile;
+  delegated: DelegatedAuth;
+  application: ApplicationAuth;
+  transport: MutationTransport;
+  files?: PrivateFiles;
+  request: RawMutationRequest;
+  scopes?: string[];
+}): Promise<RawMutationResult> {
+  const { delegated, application, transport, request, scopes, files = new PrivateFiles() } = args;
+  const validated = args.profile.mode === "application" ? validateApplicationProfile(args.profile, files) : validateDelegatedProfile(args.profile, files);
+  if (request.version !== "v1.0" && !(request.version === "beta" && validated.preview)) {
+    throw new AxiError(`Unsupported mutation version ${request.version}`, "VALIDATION_ERROR", [
+      "Raw writes use v1.0, or beta with a preview-enabled profile",
+    ]);
+  }
+  const url = rawMutationUrl(request, validated.rawBatch === true);
+  const body = serialize(request.payload);
+  const batch = isRawBatch(request.path);
+  let mailboxes: string[] = [];
+  if (batch) {
+    if (request.method !== "POST") throw new AxiError("Batch requests require POST", "POLICY_DENIED");
+    const session = new GraphSession({ delegated, application, transport: async () => { throw new Error("Unexpected read"); } }, files);
+    mailboxes = session.authorizeBatch(validated, request.version, body === undefined ? undefined : JSON.parse(body), scopes);
+  }
+  const sender = createMutationSender({ profile: validated, delegated, application, transport, files });
+  const authorization = Object.freeze({ nonce: randomUUID(), method: request.method, url, raw: true, mailboxes });
+  authorizations.set(authorization, sender);
+  let sent: MutationResponse;
+  try {
+    sent = await sender.send(authorization, {
+      ...(body !== undefined ? { body } : {}),
+      ...(scopes !== undefined ? { scopes } : {}),
+    });
+  } catch (error) {
+    const httpStatus = mutationHttpStatus(error);
+    if (httpStatus > 0 && mutationAccepted(error)) return { kind: "success", status: httpStatus, response: {}, responseUnreadable: { code: "RESPONSE_INVALID", httpStatus } };
+    throw error;
+  }
+  return { kind: "success", status: sent.status, response: batch ? removeBatchContinuations(sent.body) : sent.body };
 }
 
 export function createMutationCoordinator(args: {
@@ -459,7 +522,6 @@ export function createMutationCoordinator(args: {
     operations: Object.freeze([...(validated.writes?.operations ?? [])]),
   });
   const sender = createMutationSender({ profile: validated, delegated, application, transport, files });
-  const session = new GraphSession({ delegated, application, transport: async () => { throw new Error("Unexpected read"); } }, files);
 
   function enforceWriteGates(definition: MutationDefinition | DownloadDefinition): void {
     // Gate 1: forced read-only overrides every profile.
@@ -486,14 +548,13 @@ export function createMutationCoordinator(args: {
         "Name the exact target this mutation would change",
       ]);
     }
-    if (definition.raw && validated.rawWrites !== true) throw new AxiError("Raw writes are disabled for this profile", "WRITES_DISABLED");
-    if (definition.version !== "v1.0" && !(definition.raw && definition.version === "beta" && validated.preview)) {
+    if (definition.version !== "v1.0") {
       throw new AxiError(`Unsupported mutation version ${definition.version}`, "VALIDATION_ERROR", [
         "Mutations are bound to v1.0; beta writes stay blocked",
       ]);
     }
     // Gate 3: the operation must fall inside the profile's own configured scope.
-    if (!definition.raw && !scope.operations.includes(definition.operation)) {
+    if (!scope.operations.includes(definition.operation)) {
       throw new AxiError(
         `blocked: operation '${definition.operation}' is outside the write scope of this profile (${definition.method} request)`,
         "OPERATION_NOT_WRITABLE",
@@ -506,22 +567,6 @@ export function createMutationCoordinator(args: {
   }
 
   function boundMutationUrl(definition: MutationDefinition | DownloadDefinition): string {
-    if (definition.raw) {
-      const prefix = `/${definition.version}/`;
-      const parts = definition.path.split("/");
-      if (!definition.path.startsWith(prefix) || parts.slice(1).some(part => !part || part === "." || part === "..") || /[\s\x00-\x1f\x7f\\?#]/.test(definition.path)) throw new AxiError("Invalid raw mutation path", "VALIDATION_ERROR");
-      for (const part of parts.slice(2)) {
-        let decoded: string;
-        try { decoded = decodeURIComponent(part); } catch { throw new AxiError("Invalid mutation path encoding", "VALIDATION_ERROR"); }
-        if (decoded === "." || decoded === ".." || /[\/\\\x00-\x1f\x7f]/.test(decoded)) throw new AxiError("Invalid raw mutation path", "VALIDATION_ERROR");
-      }
-      if (parts.length === 3 && decodeURIComponent(parts[2]!).toLowerCase() === "$batch" && validated.rawBatch !== true) throw new AxiError("Raw batch requests cannot be authorized", "POLICY_DENIED");
-      if (definition.query !== undefined && (!definition.query || /[\x00-\x1f\x7f]/.test(definition.query) || definition.query.split("&").some(pair => !pair.includes("=") || pair.startsWith("=")))) throw new AxiError("Invalid raw mutation query", "VALIDATION_ERROR");
-      const query = definition.query === undefined ? "" : `?${new URLSearchParams(definition.query).toString()}`;
-      const url = `https://${GRAPH_HOST}${definition.path}${query}`;
-      assertMutationDestination(url);
-      return url;
-    }
     const prefix = "/v1.0/";
     const segments = definition.path.split("/");
     if (!definition.path.startsWith(prefix) || segments[0] !== ""
@@ -552,23 +597,8 @@ export function createMutationCoordinator(args: {
 
   function preview(definition: MutationDefinition | DownloadDefinition, current?: unknown, isNoop?: (current: unknown) => boolean): MutationPreview {
     enforceWriteGates(definition);
-    const boundUrl = boundMutationUrl(definition);
-    const destination = new URL(boundUrl);
-    if (definition.raw && definition.query !== undefined) {
-      destination.search = redactQuery(destination.search);
-    }
-    const url = definition.raw && definition.query !== undefined ? destination.toString() : boundUrl;
+    const url = boundMutationUrl(definition);
     const payload = redactGraphValue(definition.payload);
-    const parts = definition.path.split("/");
-    if (definition.raw && parts.length === 3 && decodeURIComponent(parts[2]!).toLowerCase() === "$batch"
-      && payload && typeof payload === "object" && "requests" in payload && Array.isArray(payload.requests)) {
-      for (const request of payload.requests) {
-        if (request && typeof request === "object" && typeof request.url === "string") {
-          const index = request.url.indexOf("?");
-          if (index !== -1) request.url = `${request.url.slice(0, index)}?${redactQuery(request.url.slice(index + 1))}`;
-        }
-      }
-    }
     return Object.freeze({
       operation: definition.operation,
       method: definition.method,
@@ -647,7 +677,7 @@ export function createMutationCoordinator(args: {
       profile: scope.tenantId,
       operation: definition.operation,
       method: definition.method,
-      url: definition.raw ? `${new URL(seen.url).origin}${new URL(seen.url).pathname}` : seen.url,
+      url: seen.url,
       target: definition.target,
       effect: definition.effect,
       ...(ifMatch !== undefined ? { ifMatch } : {}),
@@ -659,22 +689,6 @@ export function createMutationCoordinator(args: {
     definition = { ...definition, ...(body === undefined ? {} : { payload: JSON.parse(body) as unknown }) };
     options = { ...options };
     const seen = preview(definition, await options.readState(), options.isNoop);
-    const parts = definition.path.split("/");
-    const batch = definition.raw === true && parts.length === 3 && decodeURIComponent(parts[2]!).toLowerCase() === "$batch";
-    let mailboxes: string[] = [];
-    if (batch) {
-      try {
-        if (definition.method !== "POST") throw new AxiError("Batch requests require POST", "POLICY_DENIED");
-        mailboxes = session.authorizeBatch(validated, definition.version, definition.payload, options.scopes);
-      } catch (error) {
-        if (options.execute === true) {
-          const meta = metadata(definition, seen, options.intentId ?? randomUUID(), options.ifMatch);
-          recordAudit({ ...meta, kind: "intent" });
-          recordAudit({ ...meta, kind: "outcome", httpStatus: 0, outcome: "POLICY_DENIED" });
-        }
-        throw error;
-      }
-    }
     // Gate 4: without --execute the caller runs the dry run instead.
     if (options.execute !== true) return { kind: "dry-run", preview: seen };
     // Verified already-desired state is a no-op: nothing is sent.
@@ -714,7 +728,7 @@ export function createMutationCoordinator(args: {
       recordAudit({ ...meta, kind: "outcome", httpStatus: 0, outcome: "NOT_SENT" });
       return { kind: "noop", preview: seen };
     }
-    const authorization = Object.freeze({ nonce: randomUUID(), method: definition.method, url: boundMutationUrl(definition), raw: definition.raw, mailboxes });
+    const authorization = Object.freeze({ nonce: randomUUID(), method: definition.method, url: boundMutationUrl(definition) });
     authorizations.set(authorization, sender);
     let sent: MutationResponse;
     try {
@@ -725,11 +739,11 @@ export function createMutationCoordinator(args: {
       });
     } catch (error) {
       if (mutationNotSent(error)) {
-        recordAudit({ ...meta, kind: "outcome", httpStatus: 0, outcome: batch && error instanceof AxiError && error.code === "POLICY_DENIED" ? "POLICY_DENIED" : "NOT_SENT" });
+        recordAudit({ ...meta, kind: "outcome", httpStatus: 0, outcome: "NOT_SENT" });
         throw error;
       }
       const httpStatus = mutationHttpStatus(error);
-      if (httpStatus > 0 && mutationAccepted(error) && !batch) {
+      if (httpStatus > 0 && mutationAccepted(error)) {
         recordAudit({ ...meta, kind: "outcome", httpStatus, outcome: "SUCCESS" });
         return { kind: "success", preview: seen, auditId: id, status: httpStatus, response: {}, responseUnreadable: { code: "RESPONSE_INVALID", httpStatus } };
       }
@@ -752,27 +766,6 @@ export function createMutationCoordinator(args: {
         httpStatus,
         guidance: `Mutation ${definition.operation} may or may not have been applied (audit ${id}); read back target '${definition.target}' before doing anything else; never replay this intent`,
       };
-    }
-    if (batch) {
-      sent = { ...sent, body: removeBatchContinuations(sent.body) };
-      const requests = (definition.payload as { requests?: unknown } | undefined)?.requests;
-      const rawResponses = (sent.body as { responses?: unknown } | null)?.responses;
-      const responses = Array.isArray(rawResponses) ? rawResponses : [];
-      const ids = Array.isArray(requests) ? requests.map(request => typeof request?.id === "string" ? request.id.toLowerCase() : "") : [];
-      const responseIds = responses.map(response => typeof response?.id === "string" ? response.id.toLowerCase() : "");
-      const complete = ids.length > 0 && ids.every(Boolean) && new Set(ids).size === ids.length
-        && responseIds.length === ids.length && new Set(responseIds).size === ids.length
-        && responseIds.every(id => ids.includes(id))
-        && responses.every(response => Number.isInteger(response?.status) && response.status >= 100 && response.status <= 599);
-      if (!complete || responses.some(response => response.status < 200 || response.status >= 300)) {
-        if (complete && responses.every(response => response.status >= 400 && response.status < 500 && response.status !== 408)) {
-          recordAudit({ ...meta, kind: "outcome", httpStatus: sent.status, outcome: "FAILED" });
-          return { kind: "failed", preview: seen, auditId: id, status: responses[0].status, response: sent.body };
-        }
-        recordAudit({ ...meta, kind: "outcome", httpStatus: sent.status, outcome: "OUTCOME_UNKNOWN" });
-        return { kind: "unknown", preview: seen, auditId: id, httpStatus: sent.status, response: sent.body,
-          guidance: `Batch ${definition.operation} may be partially applied (audit ${id}); inspect the responses and read back targets before doing anything else; never replay this intent` };
-      }
     }
     recordAudit({ ...meta, kind: "outcome", httpStatus: sent.status, outcome: "SUCCESS" });
     return { kind: "success", preview: seen, auditId: id, status: sent.status, response: sent.body };

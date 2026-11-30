@@ -48,7 +48,8 @@ Malformed requests and nested batches are refused.
 The raw write output is `kind: success` with the HTTP `status` and `response` after applying the shared Graph redaction rules.
 Graph HTTP errors use the shared mutation error format.
 An accepted 2xx response with a nonempty invalid JSON body returns an empty `response` and the same `responseUnreadable` warning as named writes.
-For a successful `$batch` envelope, match member responses to the request IDs and inspect each member status.
+For `$batch`, `kind: success` describes the envelope even if individual responses are missing or have non-2xx statuses.
+Match member responses to the request IDs and inspect each member status.
 The sender replaces `@odata.nextLink` and property-level `@odata.nextLink` values anywhere in a batch response with `More results available; continuation omitted`.
 If the transport fails after handoff without a usable HTTP status, the command reports `OUTCOME_UNKNOWN`.
 Read back the target before proceeding and never replay the request.

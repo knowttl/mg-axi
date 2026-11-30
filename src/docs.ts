@@ -182,10 +182,6 @@ function mailPackSummary(): string[] {
   ];
 }
 
-// The full installable skill. Durable guidance only: read-only by default,
-// writes need preview plus typed confirmation, no secrets in output, the
-// profile/auth model, offline tests. Long walkthroughs live in leaf --help
-// and docs/ instead.
 export function commandDocument(): string {
   return [
     "# Command reference",

@@ -1,6 +1,6 @@
 {
   "name": "@knowttl/mg-axi",
-  "version": "0.1.21",
+  "version": "0.1.22",
   "license": "MIT",
   "description": "Agent-facing Microsoft Graph CLI with opt-in named writes and an open raw API passthrough",
   "type": "module",

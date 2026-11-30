@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.22](https://github.com/knowttl/mg-axi/compare/v0.1.21...v0.1.22) (2026-11-30)
+
+
+### Features
+
+* enable raw Microsoft Graph writes by default ([#149](https://github.com/knowttl/mg-axi/issues/149)) ([3ce521c](https://github.com/knowttl/mg-axi/commit/3ce521c2f29217387e903b64d6b2fae396824ae7))
+
 ## [0.1.21](https://github.com/knowttl/mg-axi/compare/v0.1.20...v0.1.21) (2026-11-10)
 
 

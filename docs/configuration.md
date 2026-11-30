@@ -11,7 +11,7 @@ Unknown configuration fields, unsupported versions/clouds and inline credentials
 | `MG_AXI_CONFIG` | Configuration file override; `--config` takes precedence |
 | `MG_AXI_PROFILE` | Profile selection override; `--profile` takes precedence |
 | `MG_AXI_READ_ONLY` | `1` or `true` refuses named and raw api writes; `0`, `false` or unset allows profile policy and leaves raw api writes open; other values fail |
-| `MG_AXI_WRITE_LOG` | Nonblank named-mutation journal path override; defaults to the state directory's `writes.log`; raw api writes are not journaled |
+| `MG_AXI_WRITE_LOG` | Nonblank named-mutation journal path override; defaults to the state directory's `writes.log` |
 
 On Linux and macOS, configuration lives at `$XDG_CONFIG_HOME/mg-axi/config.json` (default `~/.config/mg-axi/config.json`) and state at `$XDG_STATE_HOME/mg-axi/` (default `~/.local/state/mg-axi/`).
 Only absolute XDG directory overrides are used.

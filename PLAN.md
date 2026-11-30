@@ -9,7 +9,7 @@ Build an agent-facing Microsoft Graph CLI with one shared Graph core and domain 
 Deliver the agreed Entra coverage close first, with SOC-critical reads before the long tail.
 Preserve az-axi's familiar noun/subnoun/verb grammar and deliberate write gates while using Graph's actual identity, API, paging and permission contracts.
 
-The initial surface is `mg-axi entra …` plus a reviewed read-only `mg-axi api` escape hatch.
+The initial design scoped `mg-axi api` to reviewed reads alongside `mg-axi entra …`.
 Future named Security, Intune and Microsoft 365 packs require separate authorization.
 Permissions are requested per enabled pack and operation.
 Sensitive mail/files access stays disabled unless explicitly enabled.
@@ -33,7 +33,7 @@ COMPLETE-01 audit snapshot (2026-10-07, historical point-in-time): five writes W
 |---|---|---|
 | Shared code | One shared Graph core inside mg-axi, reuse the existing AXI SDK, adapt only needed attributed az-axi helpers. Defer extracting a new package shared with az-axi until common callers prove its depth. | Immediate extraction couples releases and may expose ARM/Graph policy differences through a shallow callback-heavy interface. |
 | Authentication | Dedicated organization-owned app registration; browser delegated bootstrap for analysts, certificate or workload federation for application automation. Both modes are in the initial foundation. | Azure CLI token reuse has an existing-consent ceiling; device code depends on organization policy. Neither substitutes for first-class app-only support. |
-| API version | v1.0 default, isolated explicitly enabled beta reads. No automatic fallback. | Stable-only would omit beta-only Entra areas until promotion; treating beta as ordinary stable behavior weakens compatibility. |
+| API version | v1.0 default, with beta access explicitly enabled. No automatic fallback. | Stable-only would omit beta-only Entra areas until promotion; treating beta as ordinary stable behavior weakens compatibility. |
 | Initial environment | Commercial workforce tenants first. | Sovereign and external-customer environments require their own authority, host, operation and licensing contracts before support is claimed. |
 
 Worked example: a paging correction lands once in the shared Graph session and benefits every pack.
@@ -65,7 +65,7 @@ Callers cannot supply arbitrary bearer headers or bypass the session with fetch.
 Deleting this module would spread security and HTTP complexity across every command, so it earns its depth.
 A pass-through service per endpoint would not.
 
-The mutation coordinator owns the sequence that must never vary: immutable scope, enablement, preview, execute gates, current-state reread, confirmation, audit-before-send, request and outcome.
+The mutation coordinator owns the sequence for named writes: immutable scope, enablement, preview, execute gates, current-state reread, confirmation, audit-before-send, request and outcome.
 Endpoint-specific concurrency and action semantics remain in each mutation contract.
 It shares transport with reads while keeping mutation policy explicit.
 

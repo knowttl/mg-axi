@@ -14,6 +14,9 @@ mg-axi setup hooks
 
 Restart the agent session.
 Hooks inject local profile names, tenant labels, authentication-cache presence, write policy and version; they make no Graph or sign-in calls.
+The configured summary reports `rawWrites` once for the session and `namedWrites` for each profile.
+`rawWrites` shows `enabled` unless [forced read-only](configuration.md) is active.
+`namedWrites` lists the profile's enabled operation IDs or shows `disabled` when the list is empty or forced read-only is active.
 Skills and hooks are independent discovery options and grant no permissions.
 `setup` only displays guidance; only `setup hooks` installs integrations.
 The hook installer rejects temporary, linked-worktree and validation-build targets.

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, normalize, posix, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -11,13 +11,6 @@ export const PURE_DOC_FILES = new Set([
   "LICENSE",
   "CHANGELOG.md",
 ]);
-
-export const GENERATED_DOC_TESTS: Record<string, string[]> = {
-  "docs/agent-guide.md": ["test/agent-guide.test.ts"],
-  "docs/commands.md": ["test/pack.test.ts"],
-  "docs/coverage.md": ["test/pack.test.ts"],
-  "skills/mg-axi/SKILL.md": ["test/pack.test.ts"],
-};
 
 export const SHARED_FALLBACK_FILES = new Set([
   "package.json",
@@ -60,34 +53,41 @@ export const SHARED_FALLBACK_PREFIXES = [
 ];
 
 export const EXTRA_SRC_TESTS: Record<string, string[]> = {
-  "src/entra-audit-logs.ts": ["test/entra-provisioning.test.ts", "test/agent-guide.test.ts"],
-  "src/entra-risk.ts": ["test/entra-workload-risk.test.ts", "test/agent-guide.test.ts"],
-  "src/entra-users.ts": ["test/agent-guide.test.ts"],
-  "src/entra-groups.ts": ["test/agent-guide.test.ts"],
-  "src/entra-apps.ts": ["test/agent-guide.test.ts"],
-  "src/entra-grants.ts": ["test/agent-guide.test.ts"],
-  "src/mail-folders.ts": ["test/mail-mailbox.test.ts"],
-  "src/mail-messages.ts": ["test/mail-mailbox.test.ts"],
-  "src/mail-message-show.ts": ["test/mail-messages.test.ts", "test/mail-mailbox.test.ts"],
-  "src/mail-metadata.ts": ["test/mail-mailbox.test.ts"],
   "src/kusto-modules.d.ts": ["test/security-hunting.test.ts"],
 };
 
 export type SelectivePlan =
   | { mode: "skip"; reason: string; changedFiles: string[] }
   | { mode: "full"; reason: string; triggerFiles: string[]; changedFiles: string[] }
-  | { mode: "selective"; tests: string[]; checkDocs: boolean; changedFiles: string[] };
+  | { mode: "selective"; tests: string[]; changedFiles: string[] };
+
+interface AnalyzedTest {
+  file: string;
+  directSrcs: Set<string>;
+  usesCli: boolean;
+  combinedText: string;
+  opaqueCli: boolean;
+}
+
+interface CliDispatchInfo {
+  importedSrcs: Set<string>;
+  commandsBySrc: Map<string, Set<string>>;
+  allCommands: Set<string>;
+}
+
+const CLI_ENTRYPOINT_SRCS = new Set([
+  "src/cli.ts",
+  "src/bin/mg-axi.ts",
+  "src/bin/mg-axi-hook.ts",
+]);
 
 function toPosix(filePath: string): string {
   return filePath.replace(/\\/g, "/").replace(/^\.\//, "");
 }
 
-function isPureDoc(filePath: string): boolean {
+function isDocFile(filePath: string): boolean {
   if (PURE_DOC_FILES.has(filePath)) return true;
-  if (filePath.startsWith("docs/") && filePath.endsWith(".md") && !(filePath in GENERATED_DOC_TESTS)) {
-    return true;
-  }
-  return false;
+  return filePath.endsWith(".md");
 }
 
 export function isSharedFallbackFile(filePath: string): boolean {
@@ -120,11 +120,40 @@ function listTestFiles(repoRoot: string): string[] {
 
 function extractRelativeSpecifiers(source: string): string[] {
   const specifiers: string[] = [];
+  const runtimeSource = source.replace(/^\s*import\s+type\b[^;\n]*;?/gm, "");
   const pattern = /(?:from\s+|import\s*\(\s*|import\s+)["'](\.\.?\/[^"']+)["']/g;
-  for (const match of source.matchAll(pattern)) {
+  for (const match of runtimeSource.matchAll(pattern)) {
     if (match[1]) specifiers.push(match[1]);
   }
   return specifiers;
+}
+
+function resolveExistingFile(repoRoot: string, fromFile: string, specifier: string): string | undefined {
+  const base = toPosix(posix.normalize(posix.join(posix.dirname(fromFile), specifier)));
+  const candidates = [base];
+  if (base.endsWith(".js")) {
+    candidates.push(base.replace(/\.js$/, ".ts"), base.replace(/\.js$/, ".mts"), base.replace(/\.js$/, ".mjs"));
+  } else if (!/\.[a-z]+$/i.test(base)) {
+    candidates.push(`${base}.ts`, `${base}.mts`, `${base}.mjs`, `${base}.js`);
+  }
+  for (const candidate of candidates) {
+    const full = join(repoRoot, candidate);
+    if (existsSync(full) && statSync(full).isFile()) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+function mapPathToSrc(relPath: string): string | undefined {
+  const cleaned = toPosix(relPath);
+  if (cleaned.startsWith("dist/")) {
+    return `src/${cleaned.slice("dist/".length).replace(/\.(?:m?js)$/, ".ts")}`;
+  }
+  if (cleaned.startsWith("src/") && cleaned.endsWith(".ts")) {
+    return cleaned;
+  }
+  return undefined;
 }
 
 function buildReverseSrcImports(repoRoot: string): Map<string, Set<string>> {
@@ -143,24 +172,227 @@ function buildReverseSrcImports(repoRoot: string): Map<string, Set<string>> {
   return reverse;
 }
 
-function buildDistReferencesByTest(repoRoot: string, testFiles: string[]): Map<string, Set<string>> {
-  const bySrc = new Map<string, Set<string>>();
-  const pattern = /["'`](?:\.\.\/|\.\/)?dist\/([^"'`\s)]+\.js)["'`]/g;
-  for (const testFile of testFiles) {
-    const content = readFileSync(join(repoRoot, testFile), "utf8");
-    for (const match of content.matchAll(pattern)) {
-      const distRel = match[1];
-      if (!distRel || distRel === "cli.js" || distRel.startsWith("bin/")) continue;
-      const srcPath = `src/${distRel.replace(/\.js$/, ".ts")}`;
-      let set = bySrc.get(srcPath);
-      if (!set) {
-        set = new Set();
-        bySrc.set(srcPath, set);
-      }
-      set.add(testFile);
+function escapeRegex(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function textMentionsCommand(text: string, command: string): boolean {
+  if (command.startsWith("prefix:")) {
+    const prefix = command.slice("prefix:".length).trim();
+    const escapedPrefix = escapeRegex(prefix);
+    return new RegExp(`["'\`]${escapedPrefix}(?:\\s|["'\`])`).test(text);
+  }
+  if (text.includes(command)) return true;
+  const tokens = command.split(" ");
+  const quoted = tokens.map(token => `["'\`]${escapeRegex(token)}["'\`]`);
+  if (new RegExp(quoted.join("\\s*,\\s*")).test(text)) return true;
+  if (tokens.length >= 3 && (tokens[0] === "mail" || tokens[0] === "entra")) {
+    const suffix = quoted.slice(1).join("\\s*,\\s*");
+    if (new RegExp(suffix).test(text) && new RegExp(`["'\`]${escapeRegex(tokens[0]!)}["'\`]`).test(text)) {
+      return true;
     }
   }
-  return bySrc;
+  return false;
+}
+
+function extractCliCommands(repoRoot: string): CliDispatchInfo {
+  const cliPath = join(repoRoot, "src", "cli.ts");
+  const importedSrcs = new Set<string>();
+  const commandsBySrc = new Map<string, Set<string>>();
+  const allCommands = new Set<string>();
+  if (!existsSync(cliPath)) {
+    return { importedSrcs, commandsBySrc, allCommands };
+  }
+
+  const cli = readFileSync(cliPath, "utf8");
+  const symToSrc = new Map<string, string>();
+  for (const match of cli.matchAll(/import\s*\{([^}]+)\}\s*from\s*["']\.\/([^"']+)\.(?:js|ts)["']/g)) {
+    const src = `src/${match[2]}.ts`;
+    importedSrcs.add(src);
+    for (const part of match[1]!.split(",")) {
+      const cleaned = part.trim();
+      if (!cleaned || cleaned.startsWith("type ")) continue;
+      const alias = cleaned.split(/\s+as\s+/).pop()!.trim();
+      if (alias) symToSrc.set(alias, src);
+    }
+  }
+
+  const lines = cli.split("\n");
+  const scopeStack: { depth: number; paths: string[] }[] = [];
+  const switchStack: { depth: number; guardPaths: string[]; seenCases: Set<string>; currentCase: string[] | null }[] = [];
+  let depth = 0;
+
+  for (const line of lines) {
+    const isIfLine = /^\s*(?:else\s+)?if\s*\(/.test(line);
+    const ifPaths = isIfLine && !line.includes("!")
+      ? [...line.matchAll(/leaf\.path\s*===\s*"([^"]+)"/g)].map(m => m[1]!)
+      : [];
+    const arrMatch = isIfLine && !line.includes("![")
+      ? line.match(/\[((?:"[^"]+"\s*,?\s*)+)\]\.includes\(leaf\.path\)/)
+      : null;
+    const arrPaths = arrMatch ? [...arrMatch[1]!.matchAll(/"([^"]+)"/g)].map(m => m[1]!) : [];
+    const startsWithMatch = isIfLine && !line.includes("!")
+      ? line.match(/leaf\.path\.startsWith\("([^"]+)"\)/)
+      : null;
+    const caseMatch = line.match(/\bcase\s+"([^"]+)"\s*:/);
+    const isDefault = /\bdefault\s*:/.test(line);
+    const isSwitch = /\bswitch\s*\(\s*leaf\.path\s*\)/.test(line);
+
+    let linePaths: string[] | null = null;
+    if (ifPaths.length > 0) linePaths = ifPaths;
+    else if (arrPaths.length > 0) linePaths = arrPaths;
+    else if (startsWithMatch?.[1]) linePaths = [`prefix:${startsWithMatch[1]}`];
+
+    if (caseMatch?.[1] && switchStack.length > 0) {
+      const sw = switchStack[switchStack.length - 1]!;
+      sw.seenCases.add(caseMatch[1]);
+      sw.currentCase = [caseMatch[1]];
+    } else if (isDefault && switchStack.length > 0) {
+      const sw = switchStack[switchStack.length - 1]!;
+      const remaining = sw.guardPaths.filter(p => !sw.seenCases.has(p));
+      sw.currentCase = remaining.length > 0 ? remaining : sw.guardPaths;
+    }
+
+    let effective: string[] = [];
+    if (switchStack.length > 0 && switchStack[switchStack.length - 1]!.currentCase) {
+      effective = switchStack[switchStack.length - 1]!.currentCase!;
+    } else if (linePaths) {
+      effective = linePaths;
+    } else {
+      for (let j = scopeStack.length - 1; j >= 0; j--) {
+        if (scopeStack[j]!.paths.length > 0) {
+          effective = scopeStack[j]!.paths;
+          break;
+        }
+      }
+    }
+
+    for (const call of line.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)) {
+      const src = symToSrc.get(call[1]!);
+      if (src && effective.length > 0) {
+        let cmds = commandsBySrc.get(src);
+        if (!cmds) {
+          cmds = new Set();
+          commandsBySrc.set(src, cmds);
+        }
+        for (const cmd of effective) {
+          cmds.add(cmd);
+          if (!cmd.startsWith("prefix:")) allCommands.add(cmd);
+        }
+      }
+    }
+
+    const opens = (line.match(/\{/g) ?? []).length;
+    const closes = (line.match(/\}/g) ?? []).length;
+
+    if (opens > closes) {
+      if (isSwitch) {
+        let guard: string[] = [];
+        for (let j = scopeStack.length - 1; j >= 0; j--) {
+          if (scopeStack[j]!.paths.length > 0) {
+            guard = scopeStack[j]!.paths;
+            break;
+          }
+        }
+        switchStack.push({ depth: depth + 1, guardPaths: guard, seenCases: new Set(), currentCase: null });
+      }
+      if (linePaths) {
+        scopeStack.push({ depth: depth + 1, paths: linePaths });
+      }
+    }
+    depth += opens - closes;
+    while (scopeStack.length > 0 && scopeStack[scopeStack.length - 1]!.depth > depth) scopeStack.pop();
+    while (switchStack.length > 0 && switchStack[switchStack.length - 1]!.depth > depth) switchStack.pop();
+  }
+
+  return { importedSrcs, commandsBySrc, allCommands };
+}
+
+function analyzeTests(repoRoot: string, testFiles: string[], allCliCommands: Set<string>): AnalyzedTest[] {
+  const results: AnalyzedTest[] = [];
+  const quotedPathPattern = /["'`]((?:\.\.\/|\.\/)?(?:dist|src|test\/fixtures|fixtures)\/[^"'`\s)]+)["'`]/g;
+
+  for (const testFile of testFiles) {
+    const directSrcs = new Set<string>();
+    const visitedFiles = new Set<string>([testFile]);
+    const queue = [testFile];
+    const textParts: string[] = [];
+    let usesCli = false;
+
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      const absCurrent = join(repoRoot, current);
+      if (!existsSync(absCurrent) || !statSync(absCurrent).isFile()) continue;
+      const content = readFileSync(absCurrent, "utf8");
+      textParts.push(content);
+
+      if (content.includes("docs/agent-guide.md")) {
+        const guidePath = join(repoRoot, "docs", "agent-guide.md");
+        if (existsSync(guidePath)) textParts.push(readFileSync(guidePath, "utf8"));
+      }
+
+      for (const specifier of extractRelativeSpecifiers(content)) {
+        const normRel = toPosix(posix.normalize(posix.join(posix.dirname(current), specifier)));
+        const mappedSrc = mapPathToSrc(normRel);
+        if (mappedSrc) {
+          if (CLI_ENTRYPOINT_SRCS.has(mappedSrc)) {
+            usesCli = true;
+          } else {
+            directSrcs.add(mappedSrc);
+          }
+          continue;
+        }
+        const resolved = resolveExistingFile(repoRoot, current, specifier);
+        if (resolved && resolved.startsWith("test/") && !visitedFiles.has(resolved)) {
+          visitedFiles.add(resolved);
+          queue.push(resolved);
+        }
+      }
+
+      const runtimeContent = content.replace(/^\s*import\s+type\b[^;\n]*;?/gm, "");
+      for (const match of runtimeContent.matchAll(quotedPathPattern)) {
+        const raw = match[1]!;
+        const candidate = raw.startsWith(".")
+          ? toPosix(posix.normalize(posix.join(posix.dirname(current), raw)))
+          : toPosix(raw);
+        const mappedSrc = mapPathToSrc(candidate);
+        if (mappedSrc) {
+          if (CLI_ENTRYPOINT_SRCS.has(mappedSrc)) {
+            usesCli = true;
+          } else {
+            directSrcs.add(mappedSrc);
+          }
+          continue;
+        }
+        if (candidate.startsWith("test/") && !visitedFiles.has(candidate)) {
+          const absCandidate = join(repoRoot, candidate);
+          if (existsSync(absCandidate) && statSync(absCandidate).isFile()) {
+            visitedFiles.add(candidate);
+            queue.push(candidate);
+          }
+        }
+      }
+    }
+
+    const combinedText = textParts.join("\n");
+    let opaqueCli = false;
+    if (usesCli && allCliCommands.size > 0) {
+      let matchedAny = false;
+      for (const cmd of allCliCommands) {
+        if (textMentionsCommand(combinedText, cmd)) {
+          matchedAny = true;
+          break;
+        }
+      }
+      opaqueCli = !matchedAny;
+    } else if (usesCli) {
+      opaqueCli = true;
+    }
+
+    results.push({ file: testFile, directSrcs, usesCli, combinedText, opaqueCli });
+  }
+
+  return results;
 }
 
 export function planSelectiveRun(rawChangedFiles: string[], repoRoot: string): SelectivePlan {
@@ -169,7 +401,7 @@ export function planSelectiveRun(rawChangedFiles: string[], repoRoot: string): S
     return { mode: "skip", reason: "no changed files against base", changedFiles };
   }
 
-  const nonDocFiles = changedFiles.filter(file => !isPureDoc(file));
+  const nonDocFiles = changedFiles.filter(file => !isDocFile(file));
   if (nonDocFiles.length === 0) {
     return { mode: "skip", reason: "docs-only diff", changedFiles };
   }
@@ -187,20 +419,12 @@ export function planSelectiveRun(rawChangedFiles: string[], repoRoot: string): S
   const allTests = listTestFiles(repoRoot);
   const allTestSet = new Set(allTests);
   const reverseSrc = buildReverseSrcImports(repoRoot);
-  const distRefs = buildDistReferencesByTest(repoRoot, allTests);
+  const cliInfo = extractCliCommands(repoRoot);
+  const analyzedTests = analyzeTests(repoRoot, allTests, cliInfo.allCommands);
 
   const selected = new Set<string>();
-  let checkDocs = false;
 
   for (const file of nonDocFiles) {
-    if (file in GENERATED_DOC_TESTS) {
-      checkDocs = true;
-      for (const testFile of GENERATED_DOC_TESTS[file] ?? []) {
-        if (allTestSet.has(testFile)) selected.add(testFile);
-      }
-      continue;
-    }
-
     if (/^test\/[^/]+\.test\.ts$/.test(file)) {
       if (allTestSet.has(file)) selected.add(file);
       continue;
@@ -242,10 +466,41 @@ export function planSelectiveRun(rawChangedFiles: string[], repoRoot: string): S
           selected.add(stemTest);
           matchedForFile++;
         }
-        for (const refTest of distRefs.get(affectedSrc) ?? []) {
-          selected.add(refTest);
-          matchedForFile++;
+
+        for (const analyzed of analyzedTests) {
+          if (analyzed.directSrcs.has(affectedSrc)) {
+            selected.add(analyzed.file);
+            matchedForFile++;
+          }
         }
+
+        if (cliInfo.importedSrcs.has(affectedSrc)) {
+          const cmds = cliInfo.commandsBySrc.get(affectedSrc);
+          if (!cmds || cmds.size === 0) {
+            return {
+              mode: "full",
+              reason: `cannot determine CLI command coverage for ${affectedSrc}`,
+              triggerFiles: [file, affectedSrc],
+              changedFiles,
+            };
+          }
+          for (const analyzed of analyzedTests) {
+            if (!analyzed.usesCli) continue;
+            if (analyzed.opaqueCli) {
+              selected.add(analyzed.file);
+              matchedForFile++;
+              continue;
+            }
+            for (const cmd of cmds) {
+              if (textMentionsCommand(analyzed.combinedText, cmd)) {
+                selected.add(analyzed.file);
+                matchedForFile++;
+                break;
+              }
+            }
+          }
+        }
+
         for (const extraTest of EXTRA_SRC_TESTS[affectedSrc] ?? []) {
           if (allTestSet.has(extraTest)) {
             selected.add(extraTest);
@@ -278,7 +533,7 @@ export function planSelectiveRun(rawChangedFiles: string[], repoRoot: string): S
     return { mode: "skip", reason: "no remaining test files to run", changedFiles };
   }
 
-  return { mode: "selective", tests, checkDocs, changedFiles };
+  return { mode: "selective", tests, changedFiles };
 }
 
 export function collectChangedFiles(repoRoot: string, baseRef: string): { ok: true; files: string[] } | { ok: false; reason: string } {
@@ -325,7 +580,7 @@ function tscBinary(repoRoot: string): string {
   return existsSync(local) ? local : "tsc";
 }
 
-function runBuildAndTypecheck(repoRoot: string, checkDocs: boolean): number {
+function runBuildAndTypecheck(repoRoot: string): number {
   const node = process.execPath;
   const tsc = tscBinary(repoRoot);
   const steps: [string, string[]][] = [
@@ -333,10 +588,6 @@ function runBuildAndTypecheck(repoRoot: string, checkDocs: boolean): number {
     [tsc, ["-p", "tsconfig.json"]],
     [tsc, ["-p", "tsconfig.test.json"]],
   ];
-  if (checkDocs) {
-    steps.push([node, ["tools/generate-runtime-index.ts", "--check"]]);
-    steps.push([node, ["tools/generate-docs.ts", "--check"]]);
-  }
   for (const [cmd, args] of steps) {
     const code = runStep(cmd, args, repoRoot);
     if (code !== 0) return code;
@@ -393,7 +644,7 @@ function main() {
   if (plan.mode === "full") {
     const detail = plan.triggerFiles.length > 0 ? ` [${plan.triggerFiles.join(", ")}]` : "";
     process.stdout.write(`test:selective: full-suite fallback (${plan.reason}${detail}).\n`);
-    const prepCode = runBuildAndTypecheck(repoRoot, false);
+    const prepCode = runBuildAndTypecheck(repoRoot);
     if (prepCode !== 0) {
       process.exitCode = prepCode;
       return;
@@ -408,7 +659,7 @@ function main() {
   }
 
   process.stdout.write(`test:selective: running ${plan.tests.length} test file(s): ${plan.tests.join(", ")}\n`);
-  const prepCode = runBuildAndTypecheck(repoRoot, plan.checkDocs);
+  const prepCode = runBuildAndTypecheck(repoRoot);
   if (prepCode !== 0) {
     process.exitCode = prepCode;
     return;

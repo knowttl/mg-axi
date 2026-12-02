@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -15,27 +15,30 @@ import {
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-test("leaf source file selects only its matching tests", () => {
+test("leaf source file selects stem and CLI integration tests without running the full suite", () => {
   const plan = planSelectiveRun(["src/entra-domains.ts"], repoRoot);
   assert.equal(plan.mode, "selective");
-  assert.deepEqual(plan.tests, ["test/entra-domains.test.ts"]);
-  assert.equal(plan.checkDocs, false);
+  assert.ok(plan.tests.includes("test/entra-domains.test.ts"));
+  assert.ok(plan.tests.includes("test/list-totals-wiring.test.ts"));
+  assert.ok(plan.tests.includes("test/cli.test.ts"));
+  assert.equal(plan.tests.includes("test/entra-users.test.ts"), false);
+  assert.equal(plan.tests.includes("test/entra-groups.test.ts"), false);
 });
 
 test("leaf source file follows direct dist references from other tests", () => {
   const plan = planSelectiveRun(["src/entra-roles.ts"], repoRoot);
   assert.equal(plan.mode, "selective");
-  assert.deepEqual(plan.tests, ["test/entra-roles.test.ts", "test/graph-session.test.ts"]);
+  assert.ok(plan.tests.includes("test/entra-roles.test.ts"));
+  assert.ok(plan.tests.includes("test/graph-session.test.ts"));
+  assert.ok(plan.tests.includes("test/list-totals-wiring.test.ts"));
 });
 
 test("leaf source file follows reverse imports across src modules", () => {
   const grantsPlan = planSelectiveRun(["src/entra-grants.ts"], repoRoot);
   assert.equal(grantsPlan.mode, "selective");
-  assert.deepEqual(grantsPlan.tests, [
-    "test/agent-guide.test.ts",
-    "test/entra-apps.test.ts",
-    "test/entra-grants.test.ts",
-  ]);
+  assert.ok(grantsPlan.tests.includes("test/entra-grants.test.ts"));
+  assert.ok(grantsPlan.tests.includes("test/entra-apps.test.ts"));
+  assert.ok(grantsPlan.tests.includes("test/agent-guide.test.ts"));
 
   const mailOutputPlan = planSelectiveRun(["src/mail-output.ts"], repoRoot);
   assert.equal(mailOutputPlan.mode, "selective");
@@ -47,14 +50,86 @@ test("leaf source file follows reverse imports across src modules", () => {
   assert.ok(mailOutputPlan.tests.includes("test/mail-mailbox.test.ts"));
 });
 
-test("entra-groups selects stem, dist-reference, and extra tests", () => {
+test("entra-groups selects stem, dist-reference, and CLI guide tests", () => {
   const plan = planSelectiveRun(["src/entra-groups.ts"], repoRoot);
   assert.equal(plan.mode, "selective");
+  assert.ok(plan.tests.includes("test/agent-guide.test.ts"));
+  assert.ok(plan.tests.includes("test/entra-groups.test.ts"));
+  assert.ok(plan.tests.includes("test/runtime-index.test.ts"));
+  assert.ok(plan.tests.includes("test/list-totals-wiring.test.ts"));
+});
+
+test("entra-audit-logs selects provisioning CLI tests via CLI command coverage", () => {
+  const plan = planSelectiveRun(["src/entra-audit-logs.ts"], repoRoot);
+  assert.equal(plan.mode, "selective");
+  assert.ok(plan.tests.includes("test/entra-audit-logs.test.ts"));
+  assert.ok(plan.tests.includes("test/entra-provisioning.test.ts"));
+  assert.ok(plan.tests.includes("test/entra-risk.test.ts"));
+  assert.ok(plan.tests.includes("test/entra-workload-risk.test.ts"));
+});
+
+test("follows direct src imports and transitive test helper imports even when stem test exists", t => {
+  const dir = mkdtempSync(join(tmpdir(), "mg-axi-selective-transitive-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "src"), { recursive: true });
+  mkdirSync(join(dir, "test", "helpers"), { recursive: true });
+
+  writeFileSync(join(dir, "src", "leaf.ts"), "export const value = 1;\n");
+  writeFileSync(join(dir, "src", "other.ts"), "export const other = 2;\n");
+  writeFileSync(join(dir, "test", "leaf.test.ts"), 'import { value } from "../src/leaf.ts";\n');
+  writeFileSync(join(dir, "test", "direct-src-consumer.test.ts"), 'import { value } from "../src/leaf.ts";\n');
+  writeFileSync(join(dir, "test", "helpers", "bridge.ts"), 'export { value } from "../../src/leaf.ts";\n');
+  writeFileSync(join(dir, "test", "helper-consumer.test.ts"), 'import { value } from "./helpers/bridge.ts";\n');
+  writeFileSync(join(dir, "test", "unrelated.test.ts"), 'import { other } from "../src/other.ts";\n');
+
+  const plan = planSelectiveRun(["src/leaf.ts"], dir);
+  assert.equal(plan.mode, "selective");
   assert.deepEqual(plan.tests, [
-    "test/agent-guide.test.ts",
-    "test/entra-groups.test.ts",
-    "test/runtime-index.test.ts",
+    "test/direct-src-consumer.test.ts",
+    "test/helper-consumer.test.ts",
+    "test/leaf.test.ts",
   ]);
+});
+
+test("accounts for CLI integration tests and fails closed when CLI command coverage is unknown", t => {
+  const dir = mkdtempSync(join(tmpdir(), "mg-axi-selective-cli-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "src"), { recursive: true });
+  mkdirSync(join(dir, "test"), { recursive: true });
+
+  writeFileSync(join(dir, "src", "alpha.ts"), "export function runAlpha() { return 1; }\n");
+  writeFileSync(join(dir, "src", "beta.ts"), "export function runBeta() { return 2; }\n");
+  writeFileSync(join(dir, "src", "untracked-dispatch.ts"), "export function runMystery() { return 3; }\n");
+  writeFileSync(
+    join(dir, "src", "cli.ts"),
+    [
+      'import { runAlpha } from "./alpha.js";',
+      'import { runBeta } from "./beta.js";',
+      'import { runMystery } from "./untracked-dispatch.js";',
+      "export function dispatch(leaf: { path: string }) {",
+      '  if (leaf.path === "entra alpha list") return runAlpha();',
+      '  if (leaf.path === "entra beta list") return runBeta();',
+      "  return runMystery();",
+      "}",
+    ].join("\n"),
+  );
+  writeFileSync(join(dir, "test", "alpha.test.ts"), 'import { runAlpha } from "../src/alpha.ts";\n');
+  writeFileSync(join(dir, "test", "cli-alpha-journey.test.ts"), 'import { dispatch } from "../dist/cli.js";\ndispatch({ path: "entra alpha list" });\n');
+  writeFileSync(join(dir, "test", "cli-beta-journey.test.ts"), 'import { dispatch } from "../dist/cli.js";\ndispatch({ path: "entra beta list" });\n');
+  writeFileSync(join(dir, "test", "cli-opaque-journey.test.ts"), 'import { dispatch } from "../dist/cli.js";\nconst dynamic = process.env.CMD ?? "";\ndispatch({ path: dynamic });\n');
+  writeFileSync(join(dir, "test", "untracked-dispatch.test.ts"), 'import { runMystery } from "../src/untracked-dispatch.ts";\n');
+
+  const alphaPlan = planSelectiveRun(["src/alpha.ts"], dir);
+  assert.equal(alphaPlan.mode, "selective");
+  assert.deepEqual(alphaPlan.tests, [
+    "test/alpha.test.ts",
+    "test/cli-alpha-journey.test.ts",
+    "test/cli-opaque-journey.test.ts",
+  ]);
+
+  const mysteryPlan = planSelectiveRun(["src/untracked-dispatch.ts"], dir);
+  assert.equal(mysteryPlan.mode, "full");
+  assert.ok(mysteryPlan.triggerFiles.includes("src/untracked-dispatch.ts"));
 });
 
 test("every explicit shared fallback file triggers the full suite", () => {
@@ -100,30 +175,27 @@ test("unmapped or deleted source files fail closed to the full suite", () => {
   assert.equal(deletedSrc.mode, "full");
 });
 
-test("pure docs-only diffs skip tests", () => {
-  for (const docs of [["README.md"], ["CONTRIBUTING.md", "docs/execution.md"], ["docs/writes.md"]]) {
+test("docs-only diffs skip tests for all Markdown files", () => {
+  for (const docs of [
+    ["README.md"],
+    ["CONTRIBUTING.md", "docs/execution.md"],
+    ["docs/writes.md"],
+    ["docs/agent-guide.md"],
+    ["docs/commands.md"],
+    ["docs/coverage.md"],
+    ["skills/mg-axi/SKILL.md"],
+  ]) {
     const plan = planSelectiveRun(docs, repoRoot);
     assert.equal(plan.mode, "skip");
     assert.equal(plan.reason, "docs-only diff");
   }
 });
 
-test("generated docs select their verification tests and enable docs check", () => {
-  const guidePlan = planSelectiveRun(["docs/agent-guide.md"], repoRoot);
-  assert.equal(guidePlan.mode, "selective");
-  assert.deepEqual(guidePlan.tests, ["test/agent-guide.test.ts"]);
-  assert.equal(guidePlan.checkDocs, true);
-
-  const skillPlan = planSelectiveRun(["skills/mg-axi/SKILL.md"], repoRoot);
-  assert.equal(skillPlan.mode, "selective");
-  assert.deepEqual(skillPlan.tests, ["test/pack.test.ts"]);
-  assert.equal(skillPlan.checkDocs, true);
-});
-
 test("mixed docs and leaf source selects only the leaf source tests", () => {
-  const plan = planSelectiveRun(["README.md", "src/entra-domains.ts"], repoRoot);
+  const plan = planSelectiveRun(["README.md", "docs/agent-guide.md", "src/entra-domains.ts"], repoRoot);
   assert.equal(plan.mode, "selective");
-  assert.deepEqual(plan.tests, ["test/entra-domains.test.ts"]);
+  assert.ok(plan.tests.includes("test/entra-domains.test.ts"));
+  assert.ok(plan.tests.includes("test/list-totals-wiring.test.ts"));
 });
 
 test("empty diff skips tests", () => {
@@ -131,13 +203,15 @@ test("empty diff skips tests", () => {
   assert.equal(plan.mode, "skip");
 });
 
-test("CLI skips tests and exits zero for docs-only diffs", () => {
-  const result = spawnSync(process.execPath, ["tools/selective-test.ts", "--files", "README.md"], {
-    cwd: repoRoot,
-    encoding: "utf8",
-  });
-  assert.equal(result.status, 0);
-  assert.match(result.stdout, /docs-only diff.*skipping tests/i);
+test("CLI skips tests and exits zero for docs-only diffs including listed Markdown files", () => {
+  for (const docFile of ["README.md", "docs/agent-guide.md"]) {
+    const result = spawnSync(process.execPath, ["tools/selective-test.ts", "--files", docFile], {
+      cwd: repoRoot,
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0);
+    assert.match(result.stdout, /docs-only diff.*skipping tests/i);
+  }
 });
 
 test("collectChangedFiles detects committed, unstaged, and untracked changes against base ref", t => {

@@ -73,3 +73,10 @@ test("contributing guide runs the dependency install before the check sequence",
   assert.ok(install >= 0);
   assert.ok(install < guide.indexOf("corepack pnpm build"));
 });
+
+test("python runner CLI cases pin the platform instead of inheriting the host", () => {
+  const source = read("test/validation-prepare.test.ts");
+  const calls = source.match(/runRunner\((?!args: string\[\])[^;]*\);/g) ?? [];
+  assert.ok(calls.length >= 4);
+  for (const call of calls) assert.match(call, /"(linux|win32)"\)/);
+});

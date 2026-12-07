@@ -5,7 +5,7 @@ From the checkout root, install dependencies and run the local checks:
 
 ```sh
 node tools/isolated-home.ts corepack pnpm install --frozen-lockfile --ignore-scripts --config.confirm-modules-purge=false
-python3 -m pip install --target .pydeps -r tools/requirements.txt
+node tools/run-python-tests.ts install
 corepack pnpm build
 corepack pnpm lint
 corepack pnpm test

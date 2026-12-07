@@ -458,6 +458,10 @@ components:
             first = alternate_operations(shipped_operations())
             self.assertEqual(first, alternate_operations(shipped_operations()))
 
+    def assertRouteOwned(self, row, command):
+        self.assertEqual(row["disposition"], "named-command")
+        self.assertIn(f"`mg-axi {command}`", row["reason"])
+
     def test_every_alternate_route_is_owned_by_its_shipped_command(self):
         from inventory import alternate_operations, shipped_operations
         inventory = json.loads((ROOT / "inventory/operations.json").read_text())
@@ -466,7 +470,7 @@ components:
         self.assertTrue(alternates)
         for operation, command in alternates.items():
             with self.subTest(operation=operation):
-                self.assertEqual(rows[f"v1.0:{operation}"]["reason"], f"Shipped as `mg-axi {command}` alternate route.")
+                self.assertRouteOwned(rows[f"v1.0:{operation}"], command)
 
     def test_route_with_a_direct_catalogue_owner_is_owned_by_that_command(self):
         route = {"GET:/users": "entra user list"}

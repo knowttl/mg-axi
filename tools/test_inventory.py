@@ -468,6 +468,13 @@ components:
             with self.subTest(operation=operation):
                 self.assertEqual(rows[f"v1.0:{operation}"]["reason"], f"Shipped as `mg-axi {command}` alternate route.")
 
+    def test_route_with_a_direct_catalogue_owner_is_owned_by_that_command(self):
+        route = {"GET:/users": "entra user list"}
+        row = make_row("v1.0", "/users", "GET", {"operationId": "fixture"}, route, alternates=route)
+        self.assertRouteOwned(row, route["GET:/users"])
+        with self.assertRaises(AssertionError):
+            self.assertRouteOwned(row, "entra group list")
+
     def test_discovery_cannot_claim_raw_coverage(self):
         inventory = json.loads((ROOT / "inventory/operations.json").read_text())
         inventory["operations"][0]["disposition"] = "reviewed-raw-read"

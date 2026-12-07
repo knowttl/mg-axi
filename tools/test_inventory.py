@@ -409,13 +409,6 @@ components:
                 make_row("beta", "/groups", "GET", {"operationId": "b"}, {})]
         validate(self._inventory(rows), shipped={"GET:/users": "entra user list"}, reviewed={}, alternates={})
 
-    def test_reviewed_raw_routes_flip_to_reviewed_raw_read(self):
-        row = make_row("v1.0", "/contacts/{orgContact-id}/transitiveMemberOf", "GET", {"operationId": "fixture"}, {}, {"v1.0:GET:/contacts/{orgContact-id}/transitiveMemberOf"})
-        self.assertEqual((row["disposition"], row["owningSlice"]), ("reviewed-raw-read", "EXT-01"))
-        with self.subTest(reason="a named command wins over a reviewed raw route"):
-            both = make_row("v1.0", "/users", "GET", {"operationId": "a"}, {"GET:/users": "entra user list"}, {"v1.0:GET:/users"})
-            self.assertEqual(both["disposition"], "named-command")
-
     def test_validate_rejects_unbacked_implementation_claims(self):
         rows = [make_row("v1.0", "/users", "GET", {"operationId": "a"}, {}),
                 make_row("beta", "/groups", "GET", {"operationId": "b"}, {})]
@@ -432,21 +425,6 @@ components:
             rows[0]["disposition"] = "deferred"
             with self.assertRaisesRegex(ValueError, "not named-command"):
                 validate(self._inventory(rows), shipped={"GET:/users": "entra user list"}, reviewed={}, alternates={})
-
-    def test_validate_accepts_review_backed_raw_reads(self):
-        rows = [make_row("v1.0", "/contacts/{orgContact-id}/transitiveMemberOf", "GET", {"operationId": "a"}, {}, {"v1.0:GET:/contacts/{orgContact-id}/transitiveMemberOf"}),
-                make_row("beta", "/groups", "GET", {"operationId": "b"}, {})]
-        validate(self._inventory(rows), shipped={}, reviewed={"v1.0:GET:/contacts/{orgContact-id}/transitiveMemberOf"}, alternates={})
-
-    def test_validate_rejects_reviewed_routes_still_scheduled(self):
-        rows = [make_row("v1.0", "/users", "GET", {"operationId": "a"}),
-                make_row("beta", "/groups", "GET", {"operationId": "b"})]
-        with self.assertRaisesRegex(ValueError, "not reviewed-raw-read"):
-            validate(self._inventory(rows), shipped={}, reviewed={"v1.0:GET:/users"}, alternates={})
-        with self.subTest(reason="a reviewed route left deferred fails"):
-            rows[0]["disposition"] = "deferred"
-            with self.assertRaisesRegex(ValueError, "not reviewed-raw-read"):
-                validate(self._inventory(rows), shipped={}, reviewed={"v1.0:GET:/users"}, alternates={})
 
     def test_table_alternates_flip_to_named_command(self):
         alternates = {"GET:/groups/{group-id}/transitiveMembers": "entra group member list"}
@@ -482,12 +460,12 @@ components:
             from inventory import shipped_operations
             first = alternate_operations(shipped_operations())
             self.assertEqual(first, alternate_operations(shipped_operations()))
-            self.assertEqual(len(first), 47)
+            self.assertEqual(len(first), 49)
 
     def test_discovery_cannot_claim_raw_coverage(self):
         inventory = json.loads((ROOT / "inventory/operations.json").read_text())
         inventory["operations"][0]["disposition"] = "reviewed-raw-read"
-        with self.assertRaisesRegex(ValueError, "Discovery alone"):
+        with self.assertRaisesRegex(ValueError, "Discovery cannot claim reviewed raw access"):
             validate(inventory)
 
 

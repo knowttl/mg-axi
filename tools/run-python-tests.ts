@@ -3,13 +3,13 @@ import { fileURLToPath } from "node:url";
 
 const command = process.platform === "win32" ? "python" : "python3";
 
-export const pythonTestInvocation = (env: NodeJS.ProcessEnv) => ({
+const pythonTestInvocation = (env: NodeJS.ProcessEnv) => ({
   command,
   args: ["-m", "unittest", "discover", "-s", "tools", "-p", "test_*.py"],
   env: { ...env, PYTHONPATH: ".pydeps" },
 });
 
-export const pythonInstallInvocation = (env: NodeJS.ProcessEnv) => ({
+const pythonInstallInvocation = (env: NodeJS.ProcessEnv) => ({
   command,
   args: ["-m", "pip", "install", "--target", ".pydeps", "-r", "tools/requirements.txt"],
   env,

@@ -1,32 +1,61 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 const installCommand = "node tools/run-python-tests.ts install";
 
-type Invocation = { command: string; args: string[]; env: NodeJS.ProcessEnv };
-type Runner = {
-  pythonTestInvocation?: (env: NodeJS.ProcessEnv) => Invocation;
-  pythonInstallInvocation?: (env: NodeJS.ProcessEnv) => Invocation;
-};
-const loadRunner = async () => (await import("../tools/run-python-tests.ts").catch(() => ({}))) as Runner;
+const runnerPath = fileURLToPath(new URL("../tools/run-python-tests.ts", import.meta.url));
 
-test("python test runner passes the dependency folder through the spawn environment", async () => {
-  const runner = await loadRunner();
-  assert.equal(typeof runner.pythonTestInvocation, "function");
-  const invocation = runner.pythonTestInvocation!({ PATH: "/bin" });
-  assert.deepEqual(invocation.args.slice(0, 3), ["-m", "unittest", "discover"]);
-  assert.equal(invocation.env.PYTHONPATH, ".pydeps");
-  assert.equal(invocation.env.PATH, "/bin");
+const runRunner = (args: string[], platform?: string) => {
+  const dir = mkdtempSync(join(tmpdir(), "fake-python-"));
+  try {
+    const record = join(dir, "record.txt");
+    for (const name of ["python3", "python"]) {
+      const path = join(dir, name);
+      writeFileSync(path, `#!/bin/sh\nprintf '%s\\n' "${name}" "$PYTHONPATH" "$*" > "${record}"\nexit 0\n`);
+      chmodSync(path, 0o755);
+    }
+    const preload = join(dir, "preload.mjs");
+    writeFileSync(preload, `Object.defineProperty(process, "platform", { value: "${platform}" });\n`);
+    const nodeArgs = platform ? ["--import", preload, runnerPath, ...args] : [runnerPath, ...args];
+    const result = spawnSync(process.execPath, nodeArgs, {
+      env: { ...process.env, PATH: `${dir}${delimiter}${process.env.PATH}`, PYTHONPATH: "" },
+      encoding: "utf8",
+    });
+    const [launched = "", pythonPath = "", argv = ""] = existsSync(record) ? readFileSync(record, "utf8").split("\n") : [];
+    return { status: result.status, launched, pythonPath, argv };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+
+test("python runner CLI launches the unittest discovery with the dependency folder on PYTHONPATH", () => {
+  const run = runRunner([]);
+  assert.equal(run.status, 0);
+  assert.equal(run.launched, "python3");
+  assert.equal(run.pythonPath, ".pydeps");
+  assert.equal(run.argv, "-m unittest discover -s tools -p test_*.py");
 });
 
-test("python runner installs the dependencies with the interpreter it tests with", async () => {
-  const runner = await loadRunner();
-  assert.equal(typeof runner.pythonInstallInvocation, "function");
-  const install = runner.pythonInstallInvocation!({ PATH: "/bin" });
-  assert.equal(install.command, runner.pythonTestInvocation!({ PATH: "/bin" }).command);
-  assert.deepEqual(install.args, ["-m", "pip", "install", "--target", ".pydeps", "-r", "tools/requirements.txt"]);
+test("python runner CLI install launches pip into the dependency folder with the same interpreter", () => {
+  const run = runRunner(["install"]);
+  assert.equal(run.status, 0);
+  assert.equal(run.launched, "python3");
+  assert.equal(run.pythonPath, "");
+  assert.equal(run.argv, "-m pip install --target .pydeps -r tools/requirements.txt");
+});
+
+test("python runner CLI launches python on win32 for both the tests and the install", () => {
+  const tests = runRunner([], "win32");
+  const install = runRunner(["install"], "win32");
+  assert.equal(tests.launched, "python");
+  assert.equal(install.launched, "python");
+  assert.match(install.argv, /^-m pip install /);
 });
 
 test("setup docs and validation preparation install through the runner, not a hardcoded interpreter", () => {

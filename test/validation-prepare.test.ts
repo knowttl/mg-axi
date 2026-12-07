@@ -7,8 +7,6 @@ const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.ur
 test("validation preparation installs the Python dependencies the test script imports", () => {
   const prepare = /^ {2}prepare: '(.*)'$/m.exec(read(".no-mistakes.yaml"))?.[1] ?? "";
   const testScript = (JSON.parse(read("package.json")) as { scripts: Record<string, string> }).scripts.test;
-  const python = /(\.venv\/bin\/python3?) -m unittest/.exec(testScript)?.[1];
-  assert.ok(python, "the test script runs unittest from the prepared virtual environment");
-  assert.match(prepare, /python3 -m venv \.venv/);
-  assert.match(prepare, /\.venv\/bin\/pip install -r tools\/requirements\.txt/);
+  assert.match(testScript, /PYTHONPATH=\.pydeps python3 -m unittest/);
+  assert.match(prepare, /python3 -m pip install --target \.pydeps -r tools\/requirements\.txt/);
 });

@@ -428,19 +428,16 @@ components:
 
     def test_table_alternates_flip_to_named_command(self):
         alternates = {"GET:/groups/{group-id}/transitiveMembers": "entra group member list"}
-        row = make_row("v1.0", "/groups/{group-id}/transitiveMembers", "GET", {"operationId": "fixture"}, {}, set(), alternates)
+        row = make_row("v1.0", "/groups/{group-id}/transitiveMembers", "GET", {"operationId": "fixture"}, {}, alternates=alternates)
         self.assertEqual((row["disposition"], row["owningSlice"], row["reason"]),
                          ("named-command", "READ-02", "Shipped as `mg-axi entra group member list` alternate route."))
         with self.subTest(reason="a named command wins over a table alternate"):
-            both = make_row("v1.0", "/users", "GET", {"operationId": "a"}, {"GET:/users": "entra user list"}, set(), {"GET:/users": "entra user list"})
+            both = make_row("v1.0", "/users", "GET", {"operationId": "a"}, {"GET:/users": "entra user list"}, alternates={"GET:/users": "entra user list"})
             self.assertEqual(both["reason"], "Shipped as `mg-axi entra user list`.")
-        with self.subTest(reason="a table alternate wins over a reviewed raw route"):
-            overlap = make_row("v1.0", "/groups/{group-id}/transitiveMembers", "GET", {"operationId": "fixture"}, {}, {"v1.0:GET:/groups/{group-id}/transitiveMembers"}, alternates)
-            self.assertEqual(overlap["disposition"], "named-command")
 
     def test_validate_accepts_table_backed_alternates(self):
         alternates = {"GET:/groups/{group-id}/transitiveMembers": "entra group member list"}
-        rows = [make_row("v1.0", "/groups/{group-id}/transitiveMembers", "GET", {"operationId": "a"}, {}, set(), alternates),
+        rows = [make_row("v1.0", "/groups/{group-id}/transitiveMembers", "GET", {"operationId": "a"}, {}, alternates=alternates),
                 make_row("beta", "/groups", "GET", {"operationId": "b"}, {})]
         validate(self._inventory(rows), shipped={}, reviewed={}, alternates=alternates)
         with self.subTest(reason="a table-backed alternate still scheduled fails"):
@@ -460,7 +457,16 @@ components:
             from inventory import shipped_operations
             first = alternate_operations(shipped_operations())
             self.assertEqual(first, alternate_operations(shipped_operations()))
-            self.assertEqual(len(first), 49)
+
+    def test_every_alternate_route_is_owned_by_its_shipped_command(self):
+        from inventory import alternate_operations, shipped_operations
+        inventory = json.loads((ROOT / "inventory/operations.json").read_text())
+        rows = {row["id"]: row for row in inventory["operations"]}
+        alternates = alternate_operations(shipped_operations())
+        self.assertTrue(alternates)
+        for operation, command in alternates.items():
+            with self.subTest(operation=operation):
+                self.assertEqual(rows[f"v1.0:{operation}"]["reason"], f"Shipped as `mg-axi {command}` alternate route.")
 
     def test_discovery_cannot_claim_raw_coverage(self):
         inventory = json.loads((ROOT / "inventory/operations.json").read_text())

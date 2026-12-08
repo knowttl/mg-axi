@@ -20,6 +20,7 @@ Never use real credentials, services or tenant data for validation.
 
 Before opening a pull request, run all four checks above and describe the behavior changed and the validation performed.
 Pull requests rely on local validation; there is no GitHub test CI.
+The merge gate runs `corepack pnpm run test:selective` (build, lint, docs check and tests) and an independent review before merge.
 The release workflow is separate and does not replace these checks.
 
 The agent skill, command reference, capability report and investigation guide are generated.

@@ -32,7 +32,8 @@
   "scripts": {
     "build": "node tools/generate-runtime-index.ts && tsc -p tsconfig.json",
     "test": "node tools/isolated-home.ts node --test --test-concurrency=4 test/*.test.ts && node tools/run-python-tests.ts",
-    "test:selective": "corepack pnpm build && corepack pnpm lint && corepack pnpm run docs:check && corepack pnpm test",
+    "setup": "node tools/isolated-home.ts corepack pnpm install --frozen-lockfile --ignore-scripts --config.confirm-modules-purge=false && node tools/run-python-tests.ts install",
+    "test:selective": "corepack pnpm run setup && corepack pnpm build && corepack pnpm lint && corepack pnpm run docs:check && corepack pnpm test",
     "lint": "tsc --noEmit -p tsconfig.json && tsc -p tsconfig.test.json",
     "docs:generate": "node tools/generate-runtime-index.ts && node tools/generate-docs.ts",
     "docs:check": "node tools/generate-runtime-index.ts --check && node tools/generate-docs.ts --check"

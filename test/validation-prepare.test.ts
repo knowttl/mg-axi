@@ -60,12 +60,9 @@ test("python runner CLI launches python on win32 for both the tests and the inst
   assert.match(install.argv, /^-m pip install /);
 });
 
-test("setup docs and validation preparation install through the runner, not a hardcoded interpreter", () => {
-  const prepare = /^ {2}prepare: '(.*)'$/m.exec(read(".no-mistakes.yaml"))?.[1] ?? "";
+test("setup docs install through the runner, not a hardcoded interpreter", () => {
   const guide = read("CONTRIBUTING.md");
-  assert.ok(prepare.includes(installCommand));
   assert.ok(guide.includes(installCommand));
-  assert.doesNotMatch(prepare, /python3/);
   assert.doesNotMatch(guide, /python3/);
 });
 
@@ -74,4 +71,14 @@ test("contributing guide runs the dependency install before the check sequence",
   const install = guide.indexOf(installCommand);
   assert.ok(install >= 0);
   assert.ok(install < guide.indexOf("corepack pnpm build"));
+});
+
+test("test:selective prepares node and python dependencies before the checks", () => {
+  const scripts = JSON.parse(read("package.json")).scripts as Record<string, string>;
+  const selective = scripts["test:selective"] ?? "";
+  const setup = scripts.setup ?? "";
+  assert.ok(setup.includes("pnpm install --frozen-lockfile --ignore-scripts"));
+  assert.ok(setup.includes(installCommand));
+  assert.doesNotMatch(setup, /python3/);
+  assert.ok(selective.startsWith("corepack pnpm run setup && "));
 });

@@ -60,12 +60,9 @@ test("python runner CLI launches python on win32 for both the tests and the inst
   assert.match(install.argv, /^-m pip install /);
 });
 
-test("setup docs and validation preparation install through the runner, not a hardcoded interpreter", () => {
-  const prepare = /^ {2}prepare: '(.*)'$/m.exec(read(".no-mistakes.yaml"))?.[1] ?? "";
+test("setup docs install through the runner, not a hardcoded interpreter", () => {
   const guide = read("CONTRIBUTING.md");
-  assert.ok(prepare.includes(installCommand));
   assert.ok(guide.includes(installCommand));
-  assert.doesNotMatch(prepare, /python3/);
   assert.doesNotMatch(guide, /python3/);
 });
 

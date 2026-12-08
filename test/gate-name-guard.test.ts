@@ -24,3 +24,17 @@ test("gate scan skips only the top-level docs/design directory", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("gate scan reads every markdown extension and changelog-like guide names", () => {
+  const dir = mkdtempSync(join(tmpdir(), "gate-scan-"));
+  try {
+    mkdirSync(join(dir, "docs"), { recursive: true });
+    writeFileSync(join(dir, "docs/changelogging-guide.md"), "no-mistakes\n");
+    writeFileSync(join(dir, "docs/guide.MD"), "no-mistakes\n");
+    writeFileSync(join(dir, "docs/notes.markdown"), "no-mistakes\n");
+    writeFileSync(join(dir, "docs/CHANGELOG.md"), "no-mistakes\n");
+    assert.deepEqual(scanForGateName(dir).sort(), ["docs/changelogging-guide.md:1", "docs/guide.MD:1", "docs/notes.markdown:1"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

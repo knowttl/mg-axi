@@ -72,3 +72,13 @@ test("contributing guide runs the dependency install before the check sequence",
   assert.ok(install >= 0);
   assert.ok(install < guide.indexOf("corepack pnpm build"));
 });
+
+test("test:selective prepares node and python dependencies before the checks", () => {
+  const scripts = JSON.parse(read("package.json")).scripts as Record<string, string>;
+  const selective = scripts["test:selective"];
+  const setup = scripts.setup ?? "";
+  assert.ok(setup.includes("pnpm install --frozen-lockfile --ignore-scripts"));
+  assert.ok(setup.includes(installCommand));
+  assert.doesNotMatch(setup, /python3/);
+  assert.ok(selective.startsWith("corepack pnpm run setup && "));
+});

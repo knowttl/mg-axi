@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.23](https://github.com/knowttl/mg-axi/compare/v0.1.22...v0.1.23) (2026-12-09)
+
+
+### Bug Fixes
+
+* retired-gate guard flags the gate name after a dot ([#158](https://github.com/knowttl/mg-axi/issues/158)) ([001864a](https://github.com/knowttl/mg-axi/commit/001864a4333b590b229d4ad0484f798e5a5bad15))
+
 ## [0.1.22](https://github.com/knowttl/mg-axi/compare/v0.1.21...v0.1.22) (2026-11-30)
 
 

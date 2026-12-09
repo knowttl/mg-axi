@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 
-const gateName = /(?<![.\w/-])no-mistakes(?![\w-])/i;
+const gateName = /(?<![\w/-])no-mistakes(?![\w-])/i;
 const rootFiles = ["AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "README.md"];
 
 const markdownUnder = (dir: string, skip: string): string[] =>

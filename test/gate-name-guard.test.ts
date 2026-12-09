@@ -38,3 +38,16 @@ test("gate scan reads every markdown extension and changelog-like guide names", 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("gate scan flags the gate name after a dot and skips only exact changelog names", () => {
+  const dir = mkdtempSync(join(tmpdir(), "gate-scan-"));
+  try {
+    mkdirSync(join(dir, "docs"), { recursive: true });
+    writeFileSync(join(dir, "docs/config.md"), "see .no-mistakes.yaml\n");
+    writeFileSync(join(dir, "docs/CHANGELOG.markdown"), "no-mistakes\n");
+    writeFileSync(join(dir, "docs/changelog.md"), "no-mistakes\n");
+    assert.deepEqual(scanForGateName(dir), ["docs/config.md:1"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

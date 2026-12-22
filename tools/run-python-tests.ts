@@ -9,17 +9,18 @@ const pythonTestInvocation = (env: NodeJS.ProcessEnv) => ({
   env: { ...env, PYTHONPATH: ".pydeps" },
 });
 
-const probe = "import importlib.util, sys; print(sys.executable); print(importlib.util.find_spec('pip') is not None)";
+const probe = "import importlib.util, sys; print(sys.executable or ''); print(importlib.util.find_spec('pip') is not None)";
 
 const pythonInstallInvocation = (env: NodeJS.ProcessEnv) => {
-  const python = spawnSync(command, ["-c", probe], { env, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+  const python = spawnSync(command, ["-I", "-c", probe], { env, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
   if (python.error) throw python.error;
   if (python.status !== 0) throw new Error(`${command} could not report its executable path`);
-  const [executable = "", hasPip] = python.stdout.trim().split(/\r?\n/);
+  const [executable = "", hasPip] = python.stdout.split(/\r?\n/);
+  if (!executable) throw new Error(`Python setup stopped: ${command} did not report its executable path. Check that ${command} runs a working Python, then rerun setup.`);
   const target = ["--target", ".pydeps", "-r", "tools/requirements.txt"];
   // Replace packages left in .pydeps by an older pin or another Python version.
   return hasPip === "True"
-    ? { command, args: ["-m", "pip", "install", "--upgrade", ...target], env }
+    ? { command, args: ["-I", "-m", "pip", "install", "--upgrade", ...target], env }
     : { command: "uv", args: ["pip", "install", "--python", executable, "--reinstall", ...target], env };
 };
 

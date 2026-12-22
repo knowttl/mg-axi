@@ -102,12 +102,12 @@ Excluded rows must be counted separately from scoped capabilities.
 ## Offline verification and refresh
 
 Build tooling uses Python 3, PyYAML and jsonschema, independently of the TypeScript runtime shell.
-Install the pinned tooling dependencies with `python3 -m pip install -r tools/requirements.txt` in your development environment.
+Install the pinned tooling dependencies into `.pydeps` with `node tools/run-python-tests.ts install`, which uses pip when Python has it and uv otherwise.
 The repository's validation commands need no sign-in, credentials or tenant traffic:
 
 ```sh
-python3 tools/inventory.py validate
-python3 -m unittest discover -s tools -p 'test_*.py'
+PYTHONPATH=.pydeps python3 tools/inventory.py validate
+PYTHONPATH=.pydeps python3 -m unittest discover -s tools -p 'test_*.py'
 ```
 
 For reproduction, retrieve the two pinned upstream metadata files into `.cache/inventory/v1.0.yaml` and `.cache/inventory/beta.yaml`.

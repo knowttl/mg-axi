@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
@@ -13,24 +13,25 @@ const posixOnly = { skip: process.platform === "win32" };
 
 const runnerPath = fileURLToPath(new URL("../tools/run-python-tests.ts", import.meta.url));
 
-const runRunner = (args: string[], platform: "linux" | "win32") => {
+const runRunner = (args: string[], platform: "linux" | "win32", tools = { pip: true, uv: false }) => {
   const dir = mkdtempSync(join(tmpdir(), "fake-python-"));
   try {
     const record = join(dir, "record.txt");
-    for (const name of ["python3", "python"]) {
+    for (const name of ["python3", "python", ...(tools.uv ? ["uv"] : [])]) {
       const path = join(dir, name);
-      writeFileSync(path, `#!/bin/sh\nprintf '%s\\n' "${name}" "$PYTHONPATH" "$*" > "${record}"\nexit 0\n`);
+      const probe = `if [ "$1" = "-c" ]; then printf '%s\\n' "/fake/${name}" "${tools.pip ? "True" : "False"}"; exit 0; fi`;
+      writeFileSync(path, `#!/bin/sh\n${probe}\nprintf '%s\\n' "${name}" "$PYTHONPATH" "$*" > "${record}"\nexit 0\n`);
       chmodSync(path, 0o755);
     }
     const preload = join(dir, "preload.mjs");
     writeFileSync(preload, `Object.defineProperty(process, "platform", { value: "${platform}" });\n`);
     const nodeArgs = ["--import", preload, runnerPath, ...args];
     const result = spawnSync(process.execPath, nodeArgs, {
-      env: { ...process.env, PATH: `${dir}${delimiter}${process.env.PATH}`, PYTHONPATH: "" },
+      env: { ...process.env, PATH: dir, PYTHONPATH: "" },
       encoding: "utf8",
     });
     const [launched = "", pythonPath = "", argv = ""] = existsSync(record) ? readFileSync(record, "utf8").split("\n") : [];
-    return { status: result.status, launched, pythonPath, argv };
+    return { status: result.status, stderr: result.stderr, launched, pythonPath, argv };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -49,7 +50,21 @@ test("python runner CLI install launches pip into the dependency folder with the
   assert.equal(run.status, 0);
   assert.equal(run.launched, "python3");
   assert.equal(run.pythonPath, "");
-  assert.equal(run.argv, "-m pip install --target .pydeps -r tools/requirements.txt");
+  assert.equal(run.argv, "-m pip install --upgrade --target .pydeps -r tools/requirements.txt");
+});
+
+test("python runner CLI install uses uv for the same interpreter when it has no pip", posixOnly, () => {
+  const run = runRunner(["install"], "linux", { pip: false, uv: true });
+  assert.equal(run.status, 0);
+  assert.equal(run.launched, "uv");
+  assert.equal(run.argv, "pip install --python /fake/python3 --reinstall --target .pydeps -r tools/requirements.txt");
+});
+
+test("python runner CLI install names pip and uv when neither is available", posixOnly, () => {
+  const run = runRunner(["install"], "linux", { pip: false, uv: false });
+  assert.equal(run.status, 1);
+  assert.equal(run.launched, "");
+  assert.match(run.stderr, /needs pip or uv/);
 });
 
 test("python runner CLI launches python on win32 for both the tests and the install", posixOnly, () => {

@@ -15,6 +15,7 @@ corepack pnpm run docs:check
 Tests use synthetic credentials and fake transports, without signing in or contacting real tenants.
 The test command runs in a temporary home, strips credential and agent-session environment markers and limits concurrency to four files.
 It then runs the Python discovery tool tests with `tools/run-python-tests.ts`, which reads the dependencies installed into `.pydeps` by the setup block.
+The setup uses pip when the selected Python has it and uv otherwise, so one of them must be installed.
 For a focused test, build first, then run `node tools/isolated-home.ts node --test test/isolated-home.test.ts` (substitute the relevant test file).
 Never use real credentials, services or tenant data for validation.
 

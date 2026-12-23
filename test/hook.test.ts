@@ -232,7 +232,7 @@ const codexConfigs: Record<string, string> = {
   "invalid TOML": "[features\nhooks = = true\n",
 };
 
-for (const [name, content] of [["absent", undefined], ...Object.entries(codexConfigs), ["read-only", codexConfigs.standard]] as const) {
+for (const [name, content] of [["absent", undefined], ...Object.entries(codexConfigs), ["read-only", codexConfigs.standard], ["symlinked", codexConfigs["explicit false"]]] as const) {
   test(`setup hooks leaves a ${name} Codex config.toml untouched`, () => {
     const { dir, config } = home();
     try {
@@ -242,7 +242,10 @@ for (const [name, content] of [["absent", undefined], ...Object.entries(codexCon
       writeFileSync(claudeSettings, "{\"theme\": \"dark\"}\n");
       if (content !== undefined) {
         mkdirSync(join(dir, ".codex"), { recursive: true });
-        writeFileSync(configToml, content);
+        if (name === "symlinked") {
+          writeFileSync(join(dir, "shared-config.toml"), content);
+          symlinkSync(join(dir, "shared-config.toml"), configToml);
+        } else writeFileSync(configToml, content);
         if (name === "read-only") chmodSync(configToml, 0o444);
       }
       const linkedBin = join(dir, "mg-axi");
@@ -256,13 +259,14 @@ for (const [name, content] of [["absent", undefined], ...Object.entries(codexCon
       assert.equal(JSON.parse(readFileSync(claudeSettings, "utf8")).theme, "dark");
       assert.match(first.stdout, /does not edit ~\/\.codex\/config\.toml/);
       const files = [claudeSettings, join(dir, ".codex", "hooks.json"), join(dir, ".config", "opencode", "plugins", "axi-mg-axi-hook.js")];
-      const before = files.map(path => readFileSync(path, "utf8"));
+      const before = files.map(path => [readFileSync(path, "utf8"), statSync(path).mtimeMs]);
       const second = spawnSync(process.execPath, args, { encoding: "utf8", input: "", timeout: 30000, env });
       assert.equal(second.status, 0, second.stdout + second.stderr);
-      assert.deepEqual(files.map(path => readFileSync(path, "utf8")), before);
+      assert.deepEqual(files.map(path => [readFileSync(path, "utf8"), statSync(path).mtimeMs]), before);
       if (content === undefined) assert.ok(!existsSync(configToml));
       else assert.equal(readFileSync(configToml, "utf8"), content);
       if (name === "read-only") assert.equal(statSync(configToml).mode & 0o777, 0o444);
+      if (name === "symlinked") assert.ok(lstatSync(configToml).isSymbolicLink());
     } finally {
       if (name === "read-only") chmodSync(join(dir, ".codex", "config.toml"), 0o644);
       rmSync(dir, { recursive: true, force: true });

@@ -279,13 +279,15 @@ function showHint(policyId: string, profileName: string): string {
   return `mg-axi entra conditional-access policy show --id ${shell(policyId)} --profile ${shell(profileName)}`;
 }
 
+const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
 // The current policy as the digest sees it. Graph's lists are sets, so their
 // order does not count, and neither do its response annotations. The type of an
 // object does, because it can decide what the object covers.
 function policyFacts(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(policyFacts).sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1));
+  if (Array.isArray(value)) return value.map(policyFacts).sort((a, b) => byText(JSON.stringify(a), JSON.stringify(b)));
   if (value === null || typeof value !== "object") return value;
-  return Object.fromEntries(Object.entries(value).filter(([key]) => !key.includes("@odata.") || key === "@odata.type").sort(([a], [b]) => (a < b ? -1 : 1))
+  return Object.fromEntries(Object.entries(value).filter(([key]) => !key.includes("@odata.") || key === "@odata.type").sort(([a], [b]) => byText(a, b))
     .map(([key, item]) => [key, policyFacts(item)]));
 }
 

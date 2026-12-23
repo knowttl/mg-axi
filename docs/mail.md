@@ -65,6 +65,7 @@ Rule create/update take a regular UTF-8 JSON `--file` of at most 64 KiB, with re
 Forwarding, redirect and permanent-delete actions, in the file or on the rule being changed, show a warning and a `riskAcknowledgement` digest in the preview.
 The digest covers the profile (its name, tenant, client, cloud and mode), the mailbox, the rule, the normalized file and the risky actions with their recipients.
 Recipients in the file and on the rule are compared as sorted lower-case addresses, and a recipient without an address, a recipient action that is not a list or a `permanentDelete` that is not a boolean reads as `unknown`.
+Two recipients that both show as redacted still give different digests.
 The file is sent exactly as written.
 Execution then needs `--acknowledge-risk <digest>` as well as `--confirm`, and recomputes the digest from its fresh reads.
 A rule, file or risk that changed after the preview is refused, and nothing is sent.

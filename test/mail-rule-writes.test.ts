@@ -245,6 +245,20 @@ test("a secret in a rule file recipient is redacted in the warning and the refus
   }
   assert.equal(f.writes.length, 0);
 });
+test("two secrets in recipients on the rule show redacted and still give different digests", async t => {
+  const secret = (payload: string) => ["eyJhbGciOiJIUzI1NiJ9", payload, "c2lnbmF0dXJlLXZhbHVl"].join(".");
+  let address = `user+${secret("eyJzdWIiOiJ0ZXN0In0")}@contoso.example`;
+  const f = fixture(t, "update", { read: id => response({ id, isReadOnly: false, actions: forwardTo(address) }) });
+  const preview = record(await f.run([], "soc", "me", "Rule+ID="));
+  assert.ok((preview.warnings as string[]).some(line => line.includes("currently has forwardTo ***redacted***")));
+  const execute = () => f.run(["--execute", "--confirm", "Rule+ID=", ...ack(preview)], "soc", "me", "Rule+ID=");
+  address = `other+${secret("eyJzdWIiOiJvdGhlciJ9")}@other.example`;
+  const refused = record(await execute());
+  assert.equal(records(refused.results)[0]!.code, "RISK_ACK_MISMATCH"); assert.equal(f.writes.length, 0);
+  for (const shown of [preview, refused, f.journal()]) assert.ok(!/eyJ/i.test(JSON.stringify(shown)));
+  address = `USER+${secret("eyJzdWIiOiJ0ZXN0In0")}@Contoso.example`;
+  assert.equal(records(record(await execute()).results)[0]!.status, "success"); assert.equal(f.writes.length, 1);
+});
 test("the digest compares file recipients to Graph's in one form and the file is sent as written", async t => {
   const written = { isEnabled: true, actions: { forwardTo: [{ emailAddress: { address: "Zed@Contoso.example" } }, { emailAddress: { address: "abe@contoso.example" } }] } };
   const tidy = { isEnabled: true, actions: { forwardTo: [{ emailAddress: { address: "abe@contoso.example" } }, { emailAddress: { address: "zed@contoso.example" } }] } };

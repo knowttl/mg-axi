@@ -74,7 +74,7 @@ An elevated or critical lockout risk previews a warning and a `riskAcknowledgeme
 Execution then needs `--acknowledge-risk <digest>`, after verifying emergency-access coverage.
 Graph and the caller's role decide the rest.
 Execution recomputes the digest from the fresh read, so a risk or an enforced policy setting that appears or changes after the preview is refused with nothing sent, and the caller previews again.
-The order of a list and Graph's response annotations do not count as a change.
+The order of a list and Graph's response annotations, other than `@odata.type`, do not count as a change.
 User, group and role exclusions or application filters alone cannot establish emergency-access protection.
 Disabled and report-only policies do not enforce access; display-name-only changes do not require lockout acknowledgement.
 See the [policy implementation](../src/entra-ca-policy-update.ts) for the precise static-analysis boundary.

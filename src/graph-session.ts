@@ -168,7 +168,12 @@ export interface ExecuteArgs {
   clock?: Clock;
   // Compound reads account for this stage before allocating the next stage.
   usage?: { requests: number; bytes: number };
+  // A one-way digest of the part of the answer that `of` picks, taken before
+  // redaction, so two different values that both show as redacted still differ.
+  rawDigest?: RawDigest;
 }
+
+export interface RawDigest { of(body: unknown): unknown; value?: string }
 
 export interface CollectionBudget {
   maxRequests?: number;
@@ -982,7 +987,7 @@ export class GraphSession {
       if (error instanceof DeadlineExceeded) throw new AxiError(`Graph deadline for ${operation.id} is exceeded`, "GRAPH_ERROR", ["Narrow the query before retrying"]);
       throw error;
     }
-    return this.send(operation, params, url, token, { signal, clock, deadline, consistencyLevel: args.consistencyLevel, scalar: args.scalar, mailBodyType: args.mailBodyType, usage: args.usage, expandable: expandableAreas(profile) });
+    return this.send(operation, params, url, token, { signal, clock, deadline, consistencyLevel: args.consistencyLevel, scalar: args.scalar, mailBodyType: args.mailBodyType, usage: args.usage, rawDigest: args.rawDigest, expandable: expandableAreas(profile) });
   }
 
   // CORE-02: follow @odata.nextLink continuations through the same
@@ -1268,7 +1273,7 @@ export class GraphSession {
     return undefined;
   }
 
-  private async send(operation: SessionOperation, params: Record<string, string>, url: string, token: string, opts: { signal?: AbortSignal; clock: Clock; deadline: number; consistencyLevel?: "eventual"; scalar?: boolean; mailBodyType?: "text" | "html"; usage?: { requests: number; bytes: number }; expandable: ExpandableAreas }): Promise<unknown> {
+  private async send(operation: SessionOperation, params: Record<string, string>, url: string, token: string, opts: { signal?: AbortSignal; clock: Clock; deadline: number; consistencyLevel?: "eventual"; scalar?: boolean; mailBodyType?: "text" | "html"; usage?: { requests: number; bytes: number }; rawDigest?: RawDigest; expandable: ExpandableAreas }): Promise<unknown> {
     const clock = opts.clock;
     const signal = opts.signal;
     const deadline = opts.deadline;
@@ -1334,6 +1339,7 @@ export class GraphSession {
       const result = opts.scalar === true ? this.translateScalar(operation, response) : this.translate(operation, response);
       signal?.throwIfAborted();
       if (clock.now() >= deadline) throw new AxiError(`Graph deadline for ${operation.id} is exceeded`, "GRAPH_ERROR", ["Narrow the query before retrying"]);
+      if (opts.rawDigest && response.body) opts.rawDigest.value = createHash("sha256").update(JSON.stringify(opts.rawDigest.of(JSON.parse(response.body))) ?? "").digest("hex");
       return result;
     }
   }

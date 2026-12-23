@@ -1,7 +1,7 @@
 import { open } from "node:fs/promises";
 import { constants } from "node:fs";
 import { AxiError } from "axi-sdk-js";
-import { encodeGraphPathSegment, redactGraphValue, resolveSessionOperation, type GraphSession } from "./graph-session.js";
+import { encodeGraphPathSegment, redactGraphValue, resolveSessionOperation, type GraphSession, type RawDigest } from "./graph-session.js";
 import { MAIL_SETTINGS_SCOPE, validateMailbox } from "./mail-authorization.js";
 import { mailText } from "./mail-output.js";
 import { mailWriteTargets, runMailWrites } from "./mail-write-runner.js";
@@ -35,7 +35,7 @@ const actions: Record<string, (value: unknown) => boolean> = {
 // A recipient without an address, or a recipient action that is not a list, reads as "unknown".
 function recipientAddress(row: unknown, shown: boolean): string {
   const address = object(row) && object(row.emailAddress) ? row.emailAddress.address : undefined;
-  if (typeof address !== "string" || !address) return "unknown";
+  if (typeof address !== "string" || !address.trim()) return "unknown";
   // Secret patterns depend on case, so redaction comes before lower-casing.
   return (shown ? String(redactGraphValue(address)) : address).toLowerCase();
 }
@@ -125,11 +125,13 @@ export async function writeMailRules(args: {
   if (payloadWarning) warnings.push(payloadWarning);
   const operation = command.replaceAll(" ", ".");
   // Deleting a rule removes its forwarding, so a delete carries no risk to acknowledge.
-  const assess = (id: string, actions?: unknown): void => {
+  // The session redacts secrets in Graph's answer, so the digest of the unredacted
+  // recipients tells two recipients apart that both show as redacted.
+  const assess = (id: string, actions?: unknown, currentDigest?: string): void => {
     if (deleting) return;
     const current = highRiskFacts(actions), currentWarning = highRiskWarning(`Rule ${id} currently has`, actions);
     if (currentWarning && !warnings.includes(currentWarning)) warnings.push(currentWarning);
-    const risk = Object.keys(payloadRisk).length || Object.keys(current).length ? { proposed: payloadRisk, current } : null;
+    const risk = Object.keys(payloadRisk).length || Object.keys(current).length ? { proposed: payloadRisk, current, ...(currentDigest ? { currentDigest } : {}) } : null;
     const summary = [payloadWarning, currentWarning].filter(Boolean).join(". ");
     const digest = acknowledgement.check({ operation, target: `${mailbox}/${id}`, payload: digestPayload(payload), risk, summary });
     if (digest !== undefined) digests.set(id, digest);
@@ -146,11 +148,12 @@ export async function writeMailRules(args: {
         assess(id);
         return { ruleCount: rules.value.length, complete: rules.complete };
       }
-      const row = await session.execute({ profile, operation: resolveSessionOperation("v1.0", "GET", `${root}/mailFolders/{mailFolder-id}/messageRules/{messageRule-id}`), params: { ...params, "mailFolder-id": "inbox", "messageRule-id": id }, scopes,
+      const rawDigest: RawDigest = { of: body => highRiskFacts(object(body) ? body.actions : undefined) };
+      const row = await session.execute({ profile, rawDigest, operation: resolveSessionOperation("v1.0", "GET", `${root}/mailFolders/{mailFolder-id}/messageRules/{messageRule-id}`), params: { ...params, "mailFolder-id": "inbox", "messageRule-id": id }, scopes,
         query: { $select: deleting ? "id,isReadOnly" : "id,isReadOnly,actions" } });
       if (!object(row) || row.id !== id || typeof row.isReadOnly !== "boolean" || (!deleting && !object(row.actions))) throw new AxiError("Graph returned malformed rule metadata", "GRAPH_ERROR");
       if (row.isReadOnly) throw new AxiError("Read-only rules cannot be changed", "POLICY_DENIED");
-      assess(id, row.actions);
+      assess(id, row.actions, rawDigest.value);
       return { id: row.id, isReadOnly: row.isReadOnly };
     },
   } }) });

@@ -1,8 +1,8 @@
 import { encode } from "@toon-format/toon";
-import { existsSync, realpathSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative, isAbsolute, sep } from "node:path";
-import { AxiError, installSessionStartHooks, runAxiCli } from "axi-sdk-js";
+import { AxiError, computeSessionStartHookUpdate, installSessionStartHooks, runAxiCli, type InstallSessionStartHooksOptions } from "axi-sdk-js";
 import { LEAVES, home, groupHelp, leafHelp, operationFor, resolveCommand, DESCRIPTION, TOP_LEVEL_HELP } from "./catalogue.js";
 import { VERSION } from "./version.js";
 import { Profiles } from "./profiles.js";
@@ -124,21 +124,79 @@ function runSetupHooks(): Record<string, unknown> {
       "Install @knowttl/mg-axi globally, then run mg-axi setup hooks from that installation",
     ]);
   }
-  const failures: string[] = [];
-  installSessionStartHooks({
+  const failures = installHooksWithoutCodexConfig(homedir(), {
     marker: "mg-axi-hook",
     execPath: target,
     binaryNames: ["mg-axi-hook"],
     distEntrypoints: ["dist/bin/mg-axi-hook.js"],
-    onError: (message) => { failures.push(message); },
   });
   if (failures.length > 0) {
     throw new AxiError("Failed to install mg-axi agent hooks", "HOOK_INSTALL_FAILED", failures);
   }
   return {
     hooks: { status: "installed", integrations: "Claude Code, Codex, OpenCode" },
-    help: ["Restart your agent session to receive mg-axi ambient context"],
+    help: [
+      "Restart your agent session to receive mg-axi ambient context",
+      "mg-axi does not edit ~/.codex/config.toml, so Codex skips the hook if that file sets features.hooks = false",
+    ],
   };
+}
+
+// The SDK installer also edits ~/.codex/config.toml and has no option to skip
+// it. Run it against an empty temporary home only to learn the hook command and
+// the OpenCode plugin it generates, then apply the SDK's own JSON update to the
+// real files. Every update is prepared before the first write.
+function installHooksWithoutCodexConfig(home: string, options: Omit<InstallSessionStartHooksOptions, "homeDir" | "onError"> & { marker: string }): string[] {
+  const pluginPath = join(".config", "opencode", "plugins", `axi-${options.marker}.js`);
+  const scratch = mkdtempSync(join(tmpdir(), "mg-axi-hooks-"));
+  const failures: string[] = [];
+  let command: unknown;
+  let plugin: string | undefined;
+  try {
+    installSessionStartHooks({ ...options, homeDir: scratch, onError: (message) => { failures.push(message.replaceAll(scratch, "<empty home>")); } });
+    const codexHooks = join(scratch, ".codex", "hooks.json");
+    command = existsSync(codexHooks) ? JSON.parse(readFileSync(codexHooks, "utf8")).hooks?.SessionStart?.[0]?.hooks?.[0]?.command : undefined;
+    plugin = existsSync(join(scratch, pluginPath)) ? readFileSync(join(scratch, pluginPath), "utf8") : undefined;
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+  if (failures.length > 0) return failures.map(message => `axi-sdk-js could not generate the hooks in an empty home: ${message}`);
+  if (typeof command !== "string" || plugin === undefined) return [`axi-sdk-js installed no hooks for ${options.execPath}`];
+  const managed = plugin.slice(3, plugin.indexOf("\n"));
+  const updates: { path: string; content: string }[] = [];
+  for (const path of [join(home, ".claude", "settings.json"), join(home, ".codex", "hooks.json"), join(home, pluginPath)]) {
+    try {
+      const current = existsSync(path) ? readFileSync(path, "utf8") : undefined;
+      let next = plugin;
+      if (path.endsWith(".json")) {
+        const [updated, changed] = computeSessionStartHookUpdate(current === undefined ? {} : JSON.parse(current), { marker: options.marker, command });
+        next = changed ? `${JSON.stringify(updated, null, 2)}\n` : current ?? "";
+      } else if (current !== undefined && !current.includes(managed)) {
+        failures.push(`${path}: refusing to overwrite unmanaged OpenCode plugin`);
+      }
+      if (next !== current) updates.push({ path, content: next });
+    } catch (error) {
+      failures.push(failure(path, error));
+    }
+  }
+  if (failures.length > 0) return [...failures, "Nothing was written"];
+  const unwritten = new Set<string>();
+  for (const { path, content } of updates) {
+    try {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, content);
+    } catch (error) {
+      failures.push(failure(path, error));
+      unwritten.add(path);
+    }
+  }
+  if (failures.length === 0) return [];
+  const written = updates.map(update => update.path).filter(path => !unwritten.has(path));
+  return [...failures, `Written: ${written.join(", ") || "none"}`, `Not written: ${[...unwritten].join(", ")}`, "Fix the cause, then run mg-axi setup hooks again"];
+}
+
+function failure(path: string, error: unknown): string {
+  return `${path}: ${error instanceof Error ? error.message : String(error)}`;
 }
 
 // Test seam over true external boundaries only: the packaged dispatch stays

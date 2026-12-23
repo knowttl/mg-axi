@@ -22,7 +22,7 @@ Never use real credentials, services or tenant data for validation.
 Before opening a pull request, run all four checks above and describe the behavior changed and the validation performed.
 Pull requests rely on local validation; there is no GitHub test CI.
 The merge gate runs `corepack pnpm run test:selective` (dependency setup, build, lint, docs check and tests) and an independent review before merge.
-The release workflow is separate and does not replace these checks.
+The release workflow runs the same `test:selective` command again before publishing, as described under releases.
 
 The agent skill, command reference, capability report and investigation guide are generated.
 After changing the command catalogue, documentation template (including `src/docs.ts` for the investigation guide) or discovery inventory, run `corepack pnpm run docs:generate`, then `corepack pnpm run docs:check`.
@@ -58,4 +58,9 @@ During 0.x development, feature changes produce patch releases under the current
 Minor versions are cut intentionally.
 The deprecated top-level `login` and `AZURE_FEDERATED_TOKEN_FILE` aliases remain supported through the next intentionally cut minor release and become eligible for removal after that release.
 Patch releases do not expire either alias.
-The [release workflow](.github/workflows/release-please.yml) only builds and publishes with npm provenance, so the checks above must pass before merge.
+A release is published only after the required checks pass on the exact commit being released.
+The [release workflow](.github/workflows/release-please.yml) runs `corepack pnpm run test:selective` on the tagged commit in a `verify` job with read-only repository access.
+Only after it passes does the `publish` job build that tag and publish it with npm provenance, unless the version is already published.
+If `verify` fails, nothing is published.
+Fix the cause on `main` and merge the next release PR, or re-run the failed jobs of that workflow run if the failure did not come from the tagged code.
+The checks above must still pass before merge.

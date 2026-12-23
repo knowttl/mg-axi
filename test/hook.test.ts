@@ -5,9 +5,10 @@ import { record, records } from "./fixtures/typed.ts";
 // proves the hook stays local even with configured profiles.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { installSessionStartHooks } from "axi-sdk-js";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { decode } from "@toon-format/toon";
@@ -220,6 +221,160 @@ test("setup hooks installs stable SessionStart entries idempotently", () => {
       { encoding: "utf8", input: "", timeout: 30000, env });
     assert.equal(second.status, 0);
     assert.deepEqual(paths.map(path => readFileSync(path, "utf8")), before);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+const codexConfigs: Record<string, string> = {
+  standard: "model = \"example\"\n\n[features]\nother = true\n",
+  dotted: "features.other = true\n",
+  inline: "features = { other = true }\n",
+  "explicit false": "[features]\nhooks = false\n",
+  "invalid TOML": "[features\nhooks = = true\n",
+};
+
+for (const [name, content] of [["absent", undefined], ...Object.entries(codexConfigs), ["read-only", codexConfigs.standard]] as const) {
+  test(`setup hooks leaves a ${name} Codex config.toml untouched`, () => {
+    const { dir, config } = home();
+    try {
+      const configToml = join(dir, ".codex", "config.toml");
+      const claudeSettings = join(dir, ".claude", "settings.json");
+      mkdirSync(join(dir, ".claude"), { recursive: true });
+      writeFileSync(claudeSettings, "{\"theme\": \"dark\"}\n");
+      if (content !== undefined) {
+        mkdirSync(join(dir, ".codex"), { recursive: true });
+        writeFileSync(configToml, content);
+        if (name === "read-only") chmodSync(configToml, 0o444);
+      }
+      const linkedBin = join(dir, "mg-axi");
+      symlinkSync(bin, linkedBin);
+      const args = ["--import", pathToFileURL(resolve("test/fixtures/stable-hook-path.ts")).href, linkedBin, "setup", "hooks"];
+      const env = baseEnv(dir, config);
+      const first = spawnSync(process.execPath, args, { encoding: "utf8", input: "", timeout: 30000, env });
+      assert.equal(first.status, 0, first.stdout + first.stderr);
+      if (content === undefined) assert.ok(!existsSync(configToml));
+      else assert.equal(readFileSync(configToml, "utf8"), content);
+      assert.equal(JSON.parse(readFileSync(claudeSettings, "utf8")).theme, "dark");
+      assert.match(first.stdout, /does not edit ~\/\.codex\/config\.toml/);
+      const files = [claudeSettings, join(dir, ".codex", "hooks.json"), join(dir, ".config", "opencode", "plugins", "axi-mg-axi-hook.js")];
+      const before = files.map(path => readFileSync(path, "utf8"));
+      const second = spawnSync(process.execPath, args, { encoding: "utf8", input: "", timeout: 30000, env });
+      assert.equal(second.status, 0, second.stdout + second.stderr);
+      assert.deepEqual(files.map(path => readFileSync(path, "utf8")), before);
+      if (content === undefined) assert.ok(!existsSync(configToml));
+      else assert.equal(readFileSync(configToml, "utf8"), content);
+      if (name === "read-only") assert.equal(statSync(configToml).mode & 0o777, 0o444);
+    } finally {
+      if (name === "read-only") chmodSync(join(dir, ".codex", "config.toml"), 0o644);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+const hookFiles = (dir: string) => [
+  join(dir, ".claude", "settings.json"),
+  join(dir, ".codex", "hooks.json"),
+  join(dir, ".config", "opencode", "plugins", "axi-mg-axi-hook.js"),
+] as const;
+
+function setupHooks(dir: string, config: string) {
+  const linkedBin = join(dir, "mg-axi");
+  if (!existsSync(linkedBin)) symlinkSync(bin, linkedBin);
+  return spawnSync(process.execPath, ["--import", pathToFileURL(resolve("test/fixtures/stable-hook-path.ts")).href, linkedBin, "setup", "hooks"],
+    { encoding: "utf8", input: "", timeout: 30000, env: baseEnv(dir, config) });
+}
+
+test("setup hooks writes the same three files as the SDK installer and nothing else", () => {
+  const { dir, config } = home();
+  const sdkHome = mkdtempSync(join(tmpdir(), "mg-axi-sdk-"));
+  try {
+    for (const root of [dir, sdkHome]) {
+      mkdirSync(join(root, ".claude"), { recursive: true });
+      writeFileSync(join(root, ".claude", "settings.json"), "{\"theme\": \"dark\", \"hooks\": {\"Stop\": []}}\n");
+    }
+    const result = setupHooks(dir, config);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    installSessionStartHooks({ homeDir: sdkHome, marker: "mg-axi-hook", execPath: "/opt/mg-axi/dist/bin/mg-axi-hook.js", binaryNames: ["mg-axi-hook"], shouldInstall: () => true });
+    assert.deepEqual(hookFiles(dir).map(path => readFileSync(path, "utf8")), hookFiles(sdkHome).map(path => readFileSync(path, "utf8")));
+    assert.ok(existsSync(join(sdkHome, ".codex", "config.toml")));
+    assert.ok(!existsSync(join(dir, ".codex", "config.toml")));
+    assert.deepEqual(readdirSync(dir).sort(), [".claude", ".codex", ".config", "mg-axi"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(sdkHome, { recursive: true, force: true });
+  }
+});
+
+test("setup hooks keeps a symlinked settings file and its mode", () => {
+  const { dir, config } = home();
+  try {
+    const real = join(dir, "dotfiles", "settings.json");
+    mkdirSync(dirname(real), { recursive: true });
+    writeFileSync(real, "{\"theme\": \"dark\"}\n", { mode: 0o600 });
+    mkdirSync(join(dir, ".claude"));
+    symlinkSync(real, join(dir, ".claude", "settings.json"));
+    const result = setupHooks(dir, config);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.ok(lstatSync(join(dir, ".claude", "settings.json")).isSymbolicLink());
+    assert.equal(statSync(real).mode & 0o777, 0o600);
+    assert.match(readFileSync(real, "utf8"), /mg-axi-hook\.js/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("setup hooks names invalid JSON and writes nothing", () => {
+  const { dir, config } = home();
+  try {
+    const codexHooks = join(dir, ".codex", "hooks.json");
+    mkdirSync(dirname(codexHooks), { recursive: true });
+    writeFileSync(codexHooks, "{not json");
+    const result = setupHooks(dir, config);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /HOOK_INSTALL_FAILED/);
+    assert.ok(result.stdout.includes(`${codexHooks}: `), result.stdout);
+    assert.match(result.stdout, /Nothing was written/);
+    assert.ok(!result.stdout.replaceAll(dir, "").includes(tmpdir()), result.stdout);
+    assert.equal(readFileSync(codexHooks, "utf8"), "{not json");
+    assert.deepEqual(readdirSync(dir).sort(), [".codex", "mg-axi"]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("setup hooks names written and unwritten files after a failed write, and a second run repairs it", { skip: process.getuid?.() === 0 }, () => {
+  const { dir, config } = home();
+  const [claudeSettings, codexHooks, plugin] = hookFiles(dir);
+  try {
+    mkdirSync(dirname(codexHooks), { recursive: true });
+    writeFileSync(codexHooks, "{}\n", { mode: 0o444 });
+    const failed = setupHooks(dir, config);
+    assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+    assert.ok(failed.stdout.includes(`${codexHooks}: EACCES`), failed.stdout);
+    assert.ok(failed.stdout.includes(`Written: ${claudeSettings}, ${plugin}`), failed.stdout);
+    assert.ok(failed.stdout.includes(`Not written: ${codexHooks}`), failed.stdout);
+    assert.equal(readFileSync(codexHooks, "utf8"), "{}\n");
+    chmodSync(codexHooks, 0o644);
+    const repaired = setupHooks(dir, config);
+    assert.equal(repaired.status, 0, repaired.stdout + repaired.stderr);
+    assert.match(readFileSync(codexHooks, "utf8"), /mg-axi-hook\.js/);
+  } finally {
+    if (existsSync(codexHooks)) chmodSync(codexHooks, 0o644);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("setup hooks still refuses an unmanaged OpenCode plugin", () => {
+  const { dir, config } = home();
+  try {
+    const plugin = join(dir, ".config", "opencode", "plugins", "axi-mg-axi-hook.js");
+    mkdirSync(dirname(plugin), { recursive: true });
+    writeFileSync(plugin, "// hand-written\n");
+    const linkedBin = join(dir, "mg-axi");
+    symlinkSync(bin, linkedBin);
+    const result = spawnSync(process.execPath, ["--import", pathToFileURL(resolve("test/fixtures/stable-hook-path.ts")).href, linkedBin, "setup", "hooks"],
+      { encoding: "utf8", input: "", timeout: 30000, env: baseEnv(dir, config) });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /HOOK_INSTALL_FAILED/);
+    assert.ok(result.stdout.includes(`${plugin}: refusing to overwrite unmanaged OpenCode plugin`), result.stdout);
+    assert.ok(!result.stdout.replaceAll(dir, "").includes(tmpdir()), result.stdout);
+    assert.doesNotMatch(result.stdout, /mg-axi-hooks-|<empty home>/);
+    assert.equal(readFileSync(plugin, "utf8"), "// hand-written\n");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

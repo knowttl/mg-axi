@@ -113,12 +113,16 @@ for (const spec of commands) {
     assert.ok(!JSON.stringify(result).includes("private-echo"));
     if (spec.action === "delete") assert.equal(records(result.results)[1]!.status, "not-attempted");
   });
-  test(`${label} refuses application me and delegated other mailbox`, async t => {
+  test(`${label} refuses application me before reads`, async t => {
     const f = fixture(t, spec);
     await assert.rejects(f.run([], "batch", "me"), { code: "POLICY_DENIED" });
-    try { const result = record(await f.run([], "soc", "other@contoso.example")); assert.equal(records(result.results)[0]!.code, "POLICY_DENIED"); }
-    catch (error) { assert.equal(record(error).code, "POLICY_DENIED"); }
     assert.equal(f.reads.length, 0); assert.equal(f.writes.length, 0);
+  });
+  test(`${label} sends another mailbox to Graph and passes its 403 on`, async t => {
+    const f = fixture(t, spec, { write: () => ({ status: 403, headers: {}, body: '{"error":{"code":"ErrorAccessDenied","message":"Access is denied."}}' }) });
+    const result = record(await f.run(["--execute", "--confirm", spec.confirm], "soc", "other@contoso.example"));
+    assert.equal(records(result.results)[0]!.status, "failed"); assert.equal(f.writes.length, 1);
+    assert.ok(f.writes[0]!.url.includes("/users/other%40contoso.example/"));
   });
 }
 

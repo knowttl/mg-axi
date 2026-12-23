@@ -8,7 +8,7 @@ import { PrivateFiles } from "./private-file.js";
 import { validateProfile, profileName, type AnyProfile, type SensitiveArea } from "./profiles.js";
 import { findOperation } from "./runtime-index.js";
 import { HUNTING_OPERATION, HUNTING_SCOPE, huntingRequest, huntingServerError } from "./security-hunting.js";
-import { checkMailCredential, checkMailScopes, isMailOperation, isMailRoute } from "./mail-authorization.js";
+import { checkMailScopes, isMailOperation, isMailRoute } from "./mail-authorization.js";
 import { ResponseShapeError } from "./response-shape-error.js";
 
 // CORE-01: the single path that owns Graph URL construction, operation
@@ -29,6 +29,8 @@ export const GRAPH_HOST = "graph.microsoft.com";
 const READ_SCOPES = new Set([
   "Mail.ReadBasic",
   "Mail.Read",
+  "Mail.ReadBasic.Shared",
+  "Mail.Read.Shared",
   "MailboxSettings.Read",
   "ThreatHunting.Read.All",
   "Agreement.Read.All",
@@ -166,7 +168,12 @@ export interface ExecuteArgs {
   clock?: Clock;
   // Compound reads account for this stage before allocating the next stage.
   usage?: { requests: number; bytes: number };
+  // A one-way digest of the part of the answer that `of` picks, taken before
+  // redaction, so two different values that both show as redacted still differ.
+  rawDigest?: RawDigest;
 }
+
+export interface RawDigest { of(body: unknown): unknown; value?: string | undefined }
 
 export interface CollectionBudget {
   maxRequests?: number;
@@ -354,13 +361,6 @@ function rawMailOperation(operation: SessionOperation): SessionOperation | undef
   const owningSlice = segments.some(segment => segment === "mailboxsettings" || segment === "outlook") ? "MAIL-04"
     : segments.includes("messages") && segments.indexOf("messages") < segments.length - 1 ? "MAIL-03" : "MAIL-01";
   return { ...operation, owningSlice };
-}
-
-function rawMailbox(operation: SessionOperation): string | undefined {
-  const segments = policySegments(operation.path);
-  if (segments[0] === "me") return undefined;
-  if (segments[0] === "users" && segments[1]) return segments[1];
-  return "";
 }
 
 function checkOperation(operation: SessionOperation): void {
@@ -584,7 +584,7 @@ function denied(operation: SessionOperation, reason: string): AxiError {
 // same commercial host, same version, same route template, identical bound
 // resource values and only allowed query keys. Returns the canonical URL.
 // CORE-02 reuses this when following @odata.nextLink pages.
-export function authorizeUrl(operation: SessionOperation, params: Record<string, string>, raw: string, base?: string, consistencyLevel?: "eventual"): string {
+export function authorizeUrl(operation: SessionOperation, params: Record<string, string>, raw: string, base?: string, consistencyLevel?: "eventual", expandable: ExpandableAreas = NO_AREA): string {
   let url: URL;
   try {
     url = new URL(raw, base ?? `https://${GRAPH_HOST}/${operation.version}/`);
@@ -614,7 +614,7 @@ export function authorizeUrl(operation: SessionOperation, params: Record<string,
     }
   }
   if (operation.disposition === "raw") {
-    checkQueryContext(Object.fromEntries(url.searchParams), consistencyLevel, isMailOperation(operation), true);
+    checkQueryContext(Object.fromEntries(url.searchParams), consistencyLevel, isMailOperation(operation), true, expandable);
     url.hash = "";
     return url.toString();
   }
@@ -629,7 +629,7 @@ export function authorizeUrl(operation: SessionOperation, params: Record<string,
       throw denied(operation, `the target carries unsupported query ${key}`);
     }
   }
-  checkQueryContext(Object.fromEntries(url.searchParams), consistencyLevel, isMailOperation(operation));
+  checkQueryContext(Object.fromEntries(url.searchParams), consistencyLevel, isMailOperation(operation), false, expandable);
   url.hash = "";
   return url.toString();
 }
@@ -652,7 +652,16 @@ function faultBody(body: string): string {
   }
 }
 
-function checkQueryContext(query: Record<string, string>, consistencyLevel: "eventual" | undefined, mail = false, raw = false): void {
+// $expand reaches mail or file relationships only when the profile enables
+// that area; Graph then decides with the token's scopes.
+type ExpandableAreas = ReadonlySet<"mail" | "files">;
+const EVERY_AREA: ExpandableAreas = new Set(["mail", "files"]);
+const NO_AREA: ExpandableAreas = new Set();
+function expandableAreas(profile: AnyProfile): ExpandableAreas {
+  return new Set([...(profile.enabledPacks.includes("mail") ? ["mail" as const] : []), ...(profile.sensitiveAreas.includes("files") ? ["files" as const] : [])]);
+}
+
+function checkQueryContext(query: Record<string, string>, consistencyLevel: "eventual" | undefined, mail: boolean, raw: boolean, expandable: ExpandableAreas): void {
   if (consistencyLevel !== undefined && consistencyLevel !== "eventual") {
     throw new AxiError(`Unsupported consistency ${consistencyLevel}`, "VALIDATION_ERROR", [
       "Advanced queries use ConsistencyLevel eventual or no header",
@@ -665,14 +674,16 @@ function checkQueryContext(query: Record<string, string>, consistencyLevel: "eve
     }
     if (raw) {
       const identifiers = query["$expand"]!.replace(/'(?:''|[^'])*'/g, "").replace(/%([0-9a-f]{2})/gi, (_match, hex: string) => String.fromCharCode(parseInt(hex, 16))).match(/[a-zA-Z][a-zA-Z0-9.]*/g) ?? [];
-      if (identifiers.some(identifier => sensitiveArea(identifier))) throw new AxiError("Sensitive relationships cannot be expanded", "POLICY_DENIED");
+      const area = identifiers.map(identifier => sensitiveArea(identifier)).find(found => found !== null && !expandable.has(found));
+      if (area) throw new AxiError(`Expanding ${area} relationships needs the ${area} area enabled for this profile`, "POLICY_DENIED", [expandHelp(area)]);
     } else for (const relationship of query["$expand"]!.split(",")) {
       const path = relationship.trim();
       if (!/^[a-zA-Z][a-zA-Z0-9]*(\/[a-zA-Z][a-zA-Z0-9]*)*$/.test(path)) {
         throw new AxiError("Unsupported $expand relationship", "VALIDATION_ERROR", ["Expand explicit relationship paths without nested query options"]);
       }
-      if (sensitiveArea(path)) {
-        throw new AxiError("Sensitive relationships cannot be expanded", "POLICY_DENIED", ["Mail and file content stay disabled for this profile"]);
+      const area = sensitiveArea(path);
+      if (area && !expandable.has(area)) {
+        throw new AxiError(`Expanding ${area} relationships needs the ${area} area enabled for this profile`, "POLICY_DENIED", [expandHelp(area)]);
       }
     }
   }
@@ -681,6 +692,11 @@ function checkQueryContext(query: Record<string, string>, consistencyLevel: "eve
       "Pass consistencyLevel eventual with $search or $count=true; unsupported combinations fail before credentials",
     ]);
   }
+}
+
+function expandHelp(area: "mail" | "files"): string {
+  return area === "mail" ? "An administrator adds \"mail\" to the profile's enabledPacks; Graph then checks the token's mail scope"
+    : "An administrator adds \"files\" to the profile's sensitiveAreas; Graph then checks the token's file scope";
 }
 
 function checkLimit(limit: number | undefined): void {
@@ -778,7 +794,7 @@ function encodeCursor(operation: SessionOperation, state: CursorState): string {
   return Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
 }
 
-function decodeCursor(operation: SessionOperation, cursor: string): CursorState {
+function decodeCursor(operation: SessionOperation, cursor: string, expandable: ExpandableAreas): CursorState {
   if (Buffer.byteLength(cursor, "utf8") > MAX_CURSOR_BYTES) {
     throw new AxiError(`Collection cursor exceeds ${MAX_CURSOR_BYTES} bytes`, "VALIDATION_ERROR", ["Use a cursor within the supported size ceiling"]);
   }
@@ -806,7 +822,8 @@ function decodeCursor(operation: SessionOperation, cursor: string): CursorState 
   const query = record.query as Record<string, string>;
   const consistencyLevel = record.consistencyLevel ?? undefined;
   buildQuery(query, operation.disposition === "raw");
-  checkQueryContext(query, consistencyLevel, isMailOperation(operation), operation.disposition === "raw");
+  // collect re-checks a resumed query against the profile before sending.
+  checkQueryContext(query, consistencyLevel, isMailOperation(operation), operation.disposition === "raw", expandable);
   if (record.searchRows !== undefined && (typeof record.searchRows !== "number" || !Number.isSafeInteger(record.searchRows) || record.searchRows < 0 || record.searchRows >= 1000)) throw new AxiError("Invalid search cursor count", "VALIDATION_ERROR");
   return { next: record.next ?? undefined, buffered: record.buffered.map(row => redact(row, operation.disposition !== "raw")), seen: [...record.seen], query, consistencyLevel, context: record.context, identity: record.identity, total, searchRows: record.searchRows as number | undefined, singleResource: record.singleResource as boolean | undefined, metadata: redact(record.metadata) as Record<string, unknown> | undefined };
 }
@@ -844,10 +861,13 @@ function valuesOf(operation: SessionOperation, response: TransportResponse, body
   return value;
 }
 
-function decodeReadBody(operation: SessionOperation, response: TransportResponse): unknown {
+function decodeReadBody(operation: SessionOperation, response: TransportResponse, rawDigest?: RawDigest): unknown {
   if (!response.body) throw new ResponseShapeError(`Graph returned an empty success body for ${operation.id}`, operation, response);
   try {
-    return redact(JSON.parse(response.body), operation.disposition !== "raw");
+    const body: unknown = JSON.parse(response.body);
+    // Inside this try, so an error that quotes the raw body never leaves it.
+    if (rawDigest) rawDigest.value = createHash("sha256").update(JSON.stringify(rawDigest.of(body)) ?? "").digest("hex");
+    return redact(body, operation.disposition !== "raw");
   } catch {
     throw new ResponseShapeError(`Graph returned a non-JSON success body for ${operation.id}`, operation, response);
   }
@@ -863,11 +883,10 @@ export class GraphSession {
     private files = new PrivateFiles(),
   ) {}
 
-  authorizeBatch(profile: AnyProfile, version: string, payload: unknown, scopes: string[] | undefined): string[] {
+  authorizeBatch(profile: AnyProfile, version: string, payload: unknown, scopes: string[] | undefined): void {
     const requests = (payload as { requests?: unknown } | null)?.requests;
     if (!Array.isArray(requests) || requests.length < 1 || requests.length > 20) throw new AxiError("Invalid batch requests", "POLICY_DENIED");
     const ids = new Set<string>();
-    const mailboxes: string[] = [];
     for (const request of requests) {
       if (!request || typeof request !== "object" || typeof request.id !== "string" || !request.id || ids.has(request.id.toLowerCase())
         || typeof request.method !== "string" || !["GET", "POST", "PUT", "PATCH", "DELETE"].includes(request.method)
@@ -883,18 +902,13 @@ export class GraphSession {
         operation = sessionOperation({ operation: rawReadOperation(version, path!), raw: true });
         if (policySegments(path!).includes("$batch")) throw new AxiError("Nested batches are unsupported", "POLICY_DENIED");
         const query = Object.fromEntries(new URLSearchParams(queryParts[0] ?? ""));
-        checkQueryContext(query, request.headers && header(request.headers, "ConsistencyLevel") === "eventual" ? "eventual" : undefined, isMailOperation(operation), true);
+        checkQueryContext(query, request.headers && header(request.headers, "ConsistencyLevel") === "eventual" ? "eventual" : undefined, isMailOperation(operation), true, expandableAreas(profile));
         this.authorizePolicy(profile, operation);
-        if (isMailOperation(operation)) {
-          if (request.method === "GET") checkMailScopes(profile, scopes, operation);
-          else if (scopes?.some(scope => /\.shared$/i.test(scope))) throw new AxiError("Shared mailbox scopes are unsupported", "POLICY_DENIED");
-          mailboxes.push(rawMailbox(operation) ?? "me");
-        }
+        if (isMailOperation(operation) && request.method === "GET") checkMailScopes(profile, scopes, operation);
       } catch (error) {
         throw new AxiError(error instanceof Error ? error.message : "Batch request denied", "POLICY_DENIED");
       }
     }
-    return mailboxes;
   }
 
   authorizeRawWrite(profile: AnyProfile, version: string, path: string, scopes: string[] | undefined): void {
@@ -914,10 +928,11 @@ export class GraphSession {
 
   cursorQuery(operation: SessionOperation, cursor: string): Readonly<Record<string, string>> {
     checkOperation(operation);
-    return decodeCursor(operation, cursor).query;
+    return decodeCursor(operation, cursor, EVERY_AREA).query;
   }
 
   async execute(args: ExecuteArgs): Promise<unknown> {
+    if (args.rawDigest) args.rawDigest.value = undefined;
     checkOperation(args.operation);
     const operation = sessionOperation(args);
     const profile = validateProfile(args.profile, this.files);
@@ -957,7 +972,7 @@ export class GraphSession {
     }
     if (args.hunting) throw new AxiError("Hunting input is only allowed for the reviewed hunting action", "VALIDATION_ERROR");
     const query = args.query ?? {};
-    checkQueryContext(query, args.consistencyLevel, isMailOperation(operation), operation.disposition === "raw");
+    checkQueryContext(query, args.consistencyLevel, isMailOperation(operation), operation.disposition === "raw", expandableAreas(profile));
     const params = args.params ?? {};
     const url = `https://${GRAPH_HOST}/${operation.version}/${buildPath(operation.path, params, args.raw)}${buildQuery(query, args.raw)}`;
     const clock = args.clock ?? systemClock;
@@ -969,7 +984,6 @@ export class GraphSession {
         const credential = profile.mode === "delegated"
           ? await this.deps.delegated.credential(profile, this.scopesFor(args))
           : await this.deps.application.credential(profile, this.applicationScopes(args.scopes));
-        if (isMailOperation(operation)) checkMailCredential(profile, credential, rawMail ? rawMailbox(operation) : params["user-id"]);
         return credential.token;
       }, clock, deadline, signal);
     } catch (error) {
@@ -977,7 +991,7 @@ export class GraphSession {
       if (error instanceof DeadlineExceeded) throw new AxiError(`Graph deadline for ${operation.id} is exceeded`, "GRAPH_ERROR", ["Narrow the query before retrying"]);
       throw error;
     }
-    return this.send(operation, params, url, token, { signal, clock, deadline, consistencyLevel: args.consistencyLevel, scalar: args.scalar, mailBodyType: args.mailBodyType, usage: args.usage });
+    return this.send(operation, params, url, token, { signal, clock, deadline, consistencyLevel: args.consistencyLevel, scalar: args.scalar, mailBodyType: args.mailBodyType, usage: args.usage, rawDigest: args.rawDigest, expandable: expandableAreas(profile) });
   }
 
   // CORE-02: follow @odata.nextLink continuations through the same
@@ -1002,7 +1016,7 @@ export class GraphSession {
     if (args.cursor !== undefined && (typeof args.cursor !== "string" || !args.cursor)) {
       throw new AxiError("Invalid collection cursor", "VALIDATION_ERROR", ["Resume with the cursor from a partial result of the same operation"]);
     }
-    const resumed = args.cursor === undefined ? undefined : decodeCursor(operation, args.cursor);
+    const resumed = args.cursor === undefined ? undefined : decodeCursor(operation, args.cursor, expandableAreas(profile));
     if (isMailOperation(operation) && resumed?.buffered.length) throw new AxiError("Mail cursors cannot contain buffered rows", "VALIDATION_ERROR");
     const query = { ...resumed?.query, ...args.query };
     if (rawMail && query.$top === undefined) query.$top = String(args.limit ?? 100);
@@ -1011,7 +1025,7 @@ export class GraphSession {
       checkLimit(Number(query.$top));
     }
     const consistencyLevel = args.consistencyLevel ?? resumed?.consistencyLevel;
-    checkQueryContext(query, consistencyLevel, isMailOperation(operation), operation.disposition === "raw");
+    checkQueryContext(query, consistencyLevel, isMailOperation(operation), operation.disposition === "raw", expandableAreas(profile));
     if (resumed && ((args.query !== undefined && buildQuery(query, args.raw) !== buildQuery(resumed.query, args.raw)) || (args.consistencyLevel !== undefined && args.consistencyLevel !== resumed.consistencyLevel))) {
       throw new AxiError("Resume arguments conflict with collection cursor context", "VALIDATION_ERROR", ["Resume with the cursor's original query and consistency level, or omit those arguments"]);
     }
@@ -1025,7 +1039,7 @@ export class GraphSession {
     ])).digest("hex");
     if (resumed && resumed.context !== context) throw new AxiError("Collection cursor resource or authentication context does not match", "VALIDATION_ERROR", ["Resume under the original resource bindings, profile identity, credential reference and scopes"]);
     const startUrl = `https://${GRAPH_HOST}/${operation.version}/${path}${buildQuery(query, args.raw)}`;
-    const resumeUrl = resumed?.next === undefined ? undefined : authorizeUrl(operation, params, resumed.next, undefined, consistencyLevel);
+    const resumeUrl = resumed?.next === undefined ? undefined : authorizeUrl(operation, params, resumed.next, undefined, consistencyLevel, expandableAreas(profile));
     const deadline = clock.now() + budget.deadlineMs;
     let pending: unknown[] = resumed ? [...resumed.buffered] : [];
     let current: string | undefined = resumed ? resumeUrl : startUrl;
@@ -1069,7 +1083,6 @@ export class GraphSession {
       const credential = await beforeDeadline(async () => profile.mode === "delegated"
         ? this.deps.delegated.credential(profile, this.scopesFor(args))
         : this.deps.application.credential(profile, this.applicationScopes(args.scopes)), clock, deadline, signal);
-      if (isMailOperation(operation)) checkMailCredential(profile, credential, rawMail ? rawMailbox(operation) : params["user-id"]);
       const acquiredIdentity = createHash("sha256").update(JSON.stringify([
         profile.mode, credential.tenantId.toLowerCase(), credential.clientId.toLowerCase(),
         profile.mode === "delegated" && "accountId" in credential ? credential.accountId : null,
@@ -1137,7 +1150,7 @@ export class GraphSession {
             const location = header(response.headers, "location");
             if (!location) throw new AxiError(`Graph redirect for ${operation.id} is missing its target`, "GRAPH_ERROR", ["A redirect without a target cannot be re-authorized"]);
             if (hops >= MAX_REDIRECTS) throw denied(operation, `the redirect exceeds ${MAX_REDIRECTS} hops`);
-            const target = authorizeUrl(operation, params, location, fetchUrl, consistencyLevel);
+            const target = authorizeUrl(operation, params, location, fetchUrl, consistencyLevel, expandableAreas(profile));
             if (seen.has(digestUrl(target)) || redirects.has(digestUrl(target))) return partial("continuation cycle detected; result is partial, never complete", target, pending);
             redirects.add(digestUrl(target));
             fetchUrl = target;
@@ -1179,7 +1192,7 @@ export class GraphSession {
           const pageTotal = countOf(parsed);
           if (total === null && pageTotal !== null) total = pageTotal;
           const rawNext = singleResource ? undefined : nextLinkOf(parsed);
-          const nextUrl = rawNext ? authorizeUrl(operation, params, rawNext, fetchUrl, consistencyLevel) : undefined;
+          const nextUrl = rawNext ? authorizeUrl(operation, params, rawNext, fetchUrl, consistencyLevel, expandableAreas(profile)) : undefined;
           remember(current);
           remember(fetchUrl);
           current = nextUrl;
@@ -1264,7 +1277,7 @@ export class GraphSession {
     return undefined;
   }
 
-  private async send(operation: SessionOperation, params: Record<string, string>, url: string, token: string, opts: { signal?: AbortSignal; clock: Clock; deadline: number; consistencyLevel?: "eventual"; scalar?: boolean; mailBodyType?: "text" | "html"; usage?: { requests: number; bytes: number } }): Promise<unknown> {
+  private async send(operation: SessionOperation, params: Record<string, string>, url: string, token: string, opts: { signal?: AbortSignal; clock: Clock; deadline: number; consistencyLevel?: "eventual"; scalar?: boolean; mailBodyType?: "text" | "html"; usage?: { requests: number; bytes: number }; rawDigest?: RawDigest; expandable: ExpandableAreas }): Promise<unknown> {
     const clock = opts.clock;
     const signal = opts.signal;
     const deadline = opts.deadline;
@@ -1310,7 +1323,7 @@ export class GraphSession {
         const location = header(response.headers, "location");
         if (!location) throw new AxiError(`Graph redirect for ${operation.id} is missing its target`, "GRAPH_ERROR", ["A redirect without a target cannot be re-authorized"]);
         if (hops >= MAX_REDIRECTS) throw denied(operation, `the redirect exceeds ${MAX_REDIRECTS} hops`);
-        const target = authorizeUrl(operation, params, location, current, opts.consistencyLevel);
+        const target = authorizeUrl(operation, params, location, current, opts.consistencyLevel, opts.expandable);
         if (visited.has(target)) throw denied(operation, "the redirect loops");
         visited.add(target);
         current = target;
@@ -1327,18 +1340,18 @@ export class GraphSession {
         await clock.sleep(wait, signal);
         continue;
       }
-      const result = opts.scalar === true ? this.translateScalar(operation, response) : this.translate(operation, response);
+      const result = opts.scalar === true ? this.translateScalar(operation, response) : this.translate(operation, response, opts.rawDigest);
       signal?.throwIfAborted();
       if (clock.now() >= deadline) throw new AxiError(`Graph deadline for ${operation.id} is exceeded`, "GRAPH_ERROR", ["Narrow the query before retrying"]);
       return result;
     }
   }
 
-  private translate(operation: SessionOperation, response: TransportResponse): unknown {
+  private translate(operation: SessionOperation, response: TransportResponse, rawDigest?: RawDigest): unknown {
     const status = response.status;
     if (status === 204 || status === 205) return null;
     if (status >= 200 && status < 300) {
-      return decodeReadBody(operation, response);
+      return decodeReadBody(operation, response, rawDigest);
     }
     throw this.translateError(operation, response);
   }

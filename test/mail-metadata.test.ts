@@ -70,11 +70,17 @@ for (const spec of cases) {
     assert.equal(f.credentials.length, 0);
     assert.equal(f.requests.length, 0);
   });
-  for (const [profile, target, calls] of [["batch", "me", 0], ["soc", "other@contoso.example", 1]] as const) test(`${spec.command.join(" ")} denies ${profile}/${target}`, async t => {
+  test(`${spec.command.join(" ")} denies application me before credentials`, async t => {
     const f = fixture(t, spec);
-    await assert.rejects(f.run([], profile, target), { code: "POLICY_DENIED" });
-    assert.equal(f.credentials.length, calls);
+    await assert.rejects(f.run([], "batch", "me"), { code: "POLICY_DENIED" });
+    assert.equal(f.credentials.length, 0);
     assert.equal(f.requests.length, 0);
+  });
+  test(`${spec.command.join(" ")} sends another mailbox to Graph and passes its 403 on`, async t => {
+    const f = fixture(t, spec, () => ({ status: 403, headers: {}, body: JSON.stringify({ error: { code: "ErrorAccessDenied", message: "Access is denied." } }) }));
+    await assert.rejects(f.run([], "soc", "other@contoso.example"), error => record(error).code === "GRAPH_ERROR" && /403/.test(text(record(error).message)));
+    assert.equal(f.requests.length, 1);
+    assert.ok(f.requests[0]!.url.includes("/users/other%40contoso.example/"));
   });
   test(`${spec.command.join(" ")} requires opt-in before credentials`, async t => {
     const f = fixture(t, spec);

@@ -1,5 +1,5 @@
 import { record, text as outputText, strings, delegatedProvider, type RawResponseHandler } from "./fixtures/typed.ts";
-import type { GraphTransport, TransportRequest, TransportResponse } from "../dist/graph-session.js";
+import type { GraphTransport, RawDigest, TransportRequest, TransportResponse } from "../dist/graph-session.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
@@ -89,6 +89,35 @@ test("scalar counts report response-invalid diagnostics without echoing the body
     assert.doesNotMatch(JSON.stringify(error), /private-count/);
     return true;
   });
+});
+
+test("a raw digest tells redacted values apart and belongs to the answer that was used", async () => {
+  const jwt = (payload: string) => ["eyJhbGciOiJIUzI1NiJ9", payload, "c2lnbmF0dXJlLXZhbHVl"].join(".");
+  const read = async (handler: RawResponseHandler, digest: RawDigest) => fixture(handler).session.execute({ profile: appProfile, operation: users, rawDigest: digest, clock: { now: () => 0, sleep: ms => ms < 5_000 ? Promise.resolve() : new Promise(() => {}) } });
+  const first: RawDigest = { of: body => body }, second: RawDigest = { of: body => body }, late: RawDigest = { of: body => body };
+  const shown = await read(json(200, { value: jwt("eyJzdWIiOiJ0ZXN0In0") }), first);
+  assert.deepEqual(await read(json(200, { value: jwt("eyJzdWIiOiJvdGhlciJ9") }), second), shown);
+  assert.match(String(first.value), /^[0-9a-f]{64}$/); assert.notEqual(first.value, second.value);
+  await read((_request, count) => count === 1 ? json(429, { value: "early" }, { "retry-after": "1" })
+    : count === 2 ? { status: 302, headers: { location: "/v1.0/users?$top=2" }, body: "" } : json(200, { value: jwt("eyJzdWIiOiJ0ZXN0In0") }), late);
+  assert.equal(late.value, first.value);
+  for (const body of ["", "private-value", '{"value":"private-value"}']) {
+    assert.equal(await read({ status: 204, headers: {}, body }, first), null);
+    assert.equal(first.value, undefined);
+    first.value = "stale";
+  }
+});
+for (const [name, body, of] of [
+  ["the body is not JSON", "private-value", (value: unknown) => value],
+  ["the pick throws", '{"value":"private-value"}', (value: unknown) => { throw new Error(JSON.stringify(value)); }],
+] as const) test(`a raw digest never lets the body into an error when ${name}`, async () => {
+  const rawDigest: RawDigest = { of, value: "stale" };
+  await assert.rejects(fixture({ status: 200, headers: {}, body }).session.execute({ profile: appProfile, operation: users, rawDigest }), error => {
+    assert.equal(record(error).code, "RESPONSE_INVALID");
+    assert.doesNotMatch(`${String(error)} ${JSON.stringify(error)} ${String((error as Error).cause)}`, /private-value/);
+    return true;
+  });
+  assert.equal(rawDigest.value, undefined);
 });
 
 test("custom-security diagnostics suppress even identifier-shaped response keys", async () => {
@@ -479,7 +508,7 @@ for (const method of ["execute", "collect"] as const) {
     "https://graph.microsoft.com/Policy.ReadWrite.ConditionalAccess",
     "https://graph.microsoft.com/Mail.Write.All",
     "https://graph.microsoft.com/User.EnableDisableAccount.All",
-    "https://graph.microsoft.com/Mail.Read.Shared",
+    "https://graph.microsoft.com/Mail.ReadWrite.Shared",
     "https://example.invalid/User.Read.All",
     "User.Read.All",
   ] as const) test(`${method} rejects unsupported read scope ${scope} before credentials`, async () => {

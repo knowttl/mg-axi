@@ -220,7 +220,7 @@ export async function executeArgv(argv: string[], overrides: DispatchOverrides =
       const result = leaf.path.startsWith("mail message ")
         ? await writeMailMessages({ session, coordinator, profile: selected.profile, flags, action: leaf.path.split(" ")[2]!, help: leafHelp(leaf) })
         : leaf.path.startsWith("mail rule ")
-          ? await writeMailRules({ session, coordinator, profile: selected.profile, flags, command: leaf.path, help: leafHelp(leaf) })
+          ? await writeMailRules({ session, coordinator, profile: selected.profile, profileName: selected.name, flags, command: leaf.path, help: leafHelp(leaf) })
           : await writeMailFolders({ session, coordinator, profile: selected.profile, flags, command: leaf.path, help: leafHelp(leaf) });
       if (result.complete === false) process.exitCode = 1;
       return result;

@@ -2,6 +2,8 @@ import { AxiError } from "axi-sdk-js";
 import { redactGraphValue } from "./graph-session.js";
 import type { MutationCoordinator, MutationDefinition, MutationExecuteOptions, MutationResult } from "./mutations.js";
 
+const RISK_REFUSALS = new Set(["RISK_ACK_REQUIRED", "RISK_ACK_MISMATCH"]);
+
 // Validate the entire selection before the first credential or request.
 export function mailWriteTargets(flags: Record<string, string | boolean>, help: string): string[] {
   const ids = String(flags.ids ?? "").split(",");
@@ -43,14 +45,21 @@ export async function runMailWrites(args: {
           : { newId: redactGraphValue(newId) } : {}),
         ...(result.kind === "dry-run" ? { preview: { ...result.preview } } : {}),
         ...(result.kind === "unknown" ? { guidance: result.guidance } : {}),
-        ...(result.kind === "failed" ? { httpStatus: result.status } : {}) });
+        ...(result.kind === "failed" ? { httpStatus: result.status, ...(result.graphCode ? { graphCode: result.graphCode } : {}) } : {}) });
       stopped = result.kind === "failed" || result.kind === "unknown" || missingId === true;
     } catch (error) {
       // Preserve earlier outcomes even if a read or journal failed. In
       // particular, an outcome-journal failure can follow a successful send.
       const code = error instanceof AxiError ? error.code : "GRAPH_ERROR";
-      results.push({ id, status: ["OUTCOME_NOT_RECORDED", "CONFIG_INSECURE"].includes(code) ? "unknown" : "failed", code,
-        guidance: "Read back this target before continuing; never replay an uncertain intent" });
+      // A risk refusal comes before the send, so its own message and
+      // suggestions say what to do. Anything else may follow a send or a journal error.
+      if (error instanceof AxiError && RISK_REFUSALS.has(code)) {
+        results.push({ id, status: "failed", code, guidance: String(redactGraphValue(error.message)),
+          suggestions: (error.suggestions ?? []).map(line => String(redactGraphValue(line))) });
+      } else {
+        results.push({ id, status: ["OUTCOME_NOT_RECORDED", "CONFIG_INSECURE"].includes(code) ? "unknown" : "failed", code,
+          guidance: "Read back this target before continuing; never replay an uncertain intent" });
+      }
       stopped = true;
     }
   }

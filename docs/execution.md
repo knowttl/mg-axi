@@ -69,7 +69,9 @@ The cursor restores omitted query entries and the consistency level; conflicting
 Before returning buffered rows or fetching more pages, the session reacquires credentials and checks the original delegated account or application identity; a refreshed token for the same identity is accepted.
 [Advanced query](https://learn.microsoft.com/en-us/graph/aad-advanced-queries) support differs per endpoint; declare supported combinations and required eventual-consistency headers.
 The session requires `consistencyLevel: "eventual"` for `$search` or `$count=true`, preserving `ConsistencyLevel` across pages, redirects and cursor resumes.
-`$expand` accepts explicit relationship paths without nested query options, rejects sensitive relationships, and cannot accompany `$search` or `$count=true`.
+`$expand` accepts explicit relationship paths without nested query options, and cannot accompany `$search` or `$count=true`.
+It reaches mail relationships only when the profile's `enabledPacks` include `mail`, and file relationships only when its `sensitiveAreas` include `files`.
+Graph then decides with the token's scopes.
 The shared query allowlist is defined in [the session implementation](../src/graph-session.ts); it does not establish endpoint-specific support.
 [Throttling guidance](https://learn.microsoft.com/en-us/graph/throttling) requires respecting Retry-After and bounded backoff where absent.
 Safe reads can retry within deadline; exhausted budget reports the cause and completeness.
@@ -100,7 +102,9 @@ The table describes permission choices, not automatic consent or authority.
 The WRITE-01 implementation in [entra-group-member-add](../src/entra-group-member-add.ts) classifies membership adds as disruptive; command usage, enablement and permission requirements are owned by [write and permission reference](writes.md).
 The $ref body carries exactly `{"@odata.id": "https://graph.microsoft.com/v1.0/directoryObjects/<user-id>"}`; both identifiers must be object IDs.
 The user is verified through `GET:/users/{user-id}` with `$select=id` before preview or no-op detection and again before sending; failed or malformed user reads block the operation.
-Group `isAssignableToRole` must be explicitly false or null; true, missing and malformed values are refused.
+Graph decides role-assignable groups.
+When `isAssignableToRole` is true, missing or malformed, the preview warns that the group may grant directory roles and that Graph needs RoleManagement.ReadWrite.Directory and Privileged Role Administrator.
+That preview prints a `riskAcknowledgement` digest, and execution needs `--acknowledge-risk <digest>` as well as `--confirm`.
 Desired state is read through `GET:/groups/{group-id}/members` in the preview and rechecked before the single send; an incomplete member window proceeds to the POST where a duplicate 400 lands as a no-op.
 
 The WRITE-04 implementation in [entra-ca-policy-update](../src/entra-ca-policy-update.ts) supplies a READ-03 policy-show reread callback to the coordinator, reapplying lockout gates on each fresh effective policy before the single send.

@@ -141,6 +141,12 @@ async function withEnv<T>(key: string, value: string | undefined, action: () => 
   }
 }
 
+function ack(preview: unknown): string[] {
+  const digest = record(preview).riskAcknowledgement;
+  assert.match(String(digest), /^[0-9a-f]{16}$/);
+  return ["--acknowledge-risk", String(digest)];
+}
+
 function updateArgs(extra: readonly string[] = []) {
   return ["entra", "conditional-access", "policy", "update", "--id", policyId, "--profile", "soc", ...extra];
 }
@@ -389,10 +395,10 @@ for (const [name, scope] of [
     assert.match(strings(record(record(record(preview).preview).lockout).findings).join("\n"), /scoped warning/);
     await assert.rejects(
       executeArgv(updateArgs(["--state", "enabled", "--execute", "--confirm", policyId]), f.overrides),
-      { code: "LOCKOUT_ACK_REQUIRED" },
+      { code: "RISK_ACK_REQUIRED" },
     );
     assert.equal(f.mutRequests.length, 0);
-    await executeArgv(updateArgs(["--state", "enabled", "--execute", "--confirm", policyId, "--acknowledge-lockout-risk"]), f.overrides);
+    await executeArgv(updateArgs(["--state", "enabled", "--execute", "--confirm", policyId, ...ack(preview)]), f.overrides);
     assert.equal(f.mutRequests.length, 1);
     assert.deepEqual(JSON.parse(outputText(f.mutRequests[0]!.body)), { state: "enabled" });
   } finally { teardown(state); }
@@ -424,7 +430,7 @@ for (const [name, scope] of [
     locations: { includeLocations: ["All"], excludeLocations: [] },
     applications: { includeApplications: ["All"], excludeApplications: ["33333333-3333-4333-8333-333333333333"] },
   }],
-] as const) test(`full lockout refusal for ${name} cannot be acknowledged`, async () => {
+] as const) test(`critical lockout for ${name} warns, needs acknowledgement, then goes to Graph`, async () => {
   const state = setupProfiles();
   try {
     enableWrites(state.dir);
@@ -435,13 +441,17 @@ for (const [name, scope] of [
     });
     const f = fixture({ reads: [policy] });
     const preview = await executeArgv(updateArgs(["--state", "enabled"]), f.overrides);
-    assert.equal(record(record(record(preview).preview).lockout).level, "refused");
+    assert.equal(record(record(record(preview).preview).lockout).level, "critical");
+    assert.ok(strings(record(preview).warnings).some(line => /critical lockout risk/.test(line)));
     await assert.rejects(
-      executeArgv(updateArgs(["--state", "enabled", "--execute", "--confirm", policyId, "--acknowledge-lockout-risk"]), f.overrides),
-      { code: "OPERATION_BLOCKED" },
+      executeArgv(updateArgs(["--state", "enabled", "--execute", "--confirm", policyId]), f.overrides),
+      { code: "RISK_ACK_REQUIRED" },
     );
     assert.equal(f.mutRequests.length, 0);
     assert.ok(!existsSync(f.journalPath));
+    const sent = fixture({ reads: [policy] });
+    await executeArgv(updateArgs(["--state", "enabled", "--execute", "--confirm", policyId, ...ack(preview)]), sent.overrides);
+    assert.equal(sent.mutRequests.length, 1);
   } finally { teardown(state); }
 });
 
@@ -471,14 +481,14 @@ for (const [name, scope] of [
     const preview = await executeArgv(updateArgs(["--state", "enabled"]), f.overrides);
     assert.equal(record(record(record(preview).preview).lockout).available, false);
     await assert.rejects(
-      executeArgv(updateArgs(["--state", "enabled", "--execute", "--confirm", policyId, "--acknowledge-lockout-risk"]), f.overrides),
+      executeArgv(updateArgs(["--state", "enabled", "--execute", "--confirm", policyId, "--acknowledge-risk", "0000000000000000"]), f.overrides),
       { code: "OPERATION_BLOCKED", message: /stays disabled without lockout analysis/ },
     );
     assert.equal(f.mutRequests.length, 0);
   } finally { teardown(state); }
 });
 
-for (const readIndex of [1, 2] as const) test(`fresh read ${readIndex} refuses expansion to full lockout`, async () => {
+for (const readIndex of [1, 2] as const) test(`fresh read ${readIndex} refuses a rise to critical lockout acknowledged at elevated`, async () => {
   const state = setupProfiles();
   try {
     enableWrites(state.dir);
@@ -495,18 +505,19 @@ for (const readIndex of [1, 2] as const) test(`fresh read ${readIndex} refuses e
       },
     });
     const scoped = { ...full, conditions: { ...full.conditions, clientAppTypes: ["exchangeActiveSync", "other"] } };
+    const preview = await executeArgv(updateArgs(["--state", "enabled"]), fixture({ reads: [scoped] }).overrides);
     const reads = [scoped, scoped, scoped];
     reads[readIndex] = full;
     const f = fixture({ reads });
     await assert.rejects(
-      executeArgv(updateArgs(["--state", "enabled", "--execute", "--confirm", policyId, "--acknowledge-lockout-risk"]), f.overrides),
-      { code: "OPERATION_BLOCKED" },
+      executeArgv(updateArgs(["--state", "enabled", "--execute", "--confirm", policyId, ...ack(preview)]), f.overrides),
+      { code: "RISK_ACK_MISMATCH", message: /Nothing was sent/ },
     );
     assert.equal(f.mutRequests.length, 0);
   } finally { teardown(state); }
 });
 
-test("lockout refusal: enabling block for all users without exclusions is refused", async () => {
+test("critical lockout: enabling block for all users without exclusions needs acknowledgement and Graph's refusal is passed on", async () => {
   const state = setupProfiles();
   try {
     enableWrites(state.dir);
@@ -517,21 +528,24 @@ test("lockout refusal: enabling block for all users without exclusions is refuse
     );
     assert.deepEqual(record(record(preview).preview).lockout, {
       available: true,
-      level: "refused",
-      findings: ["enabled all-users block policy covers browser and modern clients on all cloud apps or admin portals; no verified exclusion protects admins and break-glass access, so full lockout is refused"],
+      level: "critical",
+      findings: ["critical lockout risk: enabled all-users block policy covers browser and modern clients on all cloud apps or admin portals, and no verified exclusion protects admins and break-glass access, so this update can lock every account out of the tenant"],
     });
     assert.equal(record(record(preview).preview).noop, false);
+    const grant = ["--grant-controls", JSON.stringify({ operator: "OR", builtInControls: ["block", "mfa"] })];
     const f = fixture({ reads: [blocking] });
-    const error = await executeArgv(updateArgs([
-      "--grant-controls", JSON.stringify({ operator: "OR", builtInControls: ["block", "mfa"] }),
-      "--execute", "--confirm", policyId,
-    ]), f.overrides)
-      .then(() => assert.fail("lockout must refuse"), caught => caught);
-    assert.equal(error.code, "OPERATION_BLOCKED");
-    assert.match(error.message, /full lockout is refused/i);
-    assert.match(error.suggestions.join("\n"), /cannot be overridden/i);
+    const error = await executeArgv(updateArgs([...grant, "--execute", "--confirm", policyId]), f.overrides)
+      .then(() => assert.fail("lockout must need acknowledgement"), caught => caught);
+    assert.equal(error.code, "RISK_ACK_REQUIRED");
+    assert.match(error.message, /critical lockout risk/i);
     assert.equal(f.mutRequests.length, 0);
-    assert.ok(!existsSync(f.journalPath), "a refused execute reserves no intent");
+    assert.ok(!existsSync(f.journalPath), "an unacknowledged execute reserves no intent");
+    const denied = fixture({ reads: [blocking], mutation: [{ status: 403, body: JSON.stringify({ error: { code: "AccessDenied", message: "denied" } }) }] });
+    const graphError = await executeArgv(updateArgs([...grant, "--execute", "--confirm", policyId, ...ack(preview)]), denied.overrides)
+      .then(() => assert.fail("Graph 403 must surface"), caught => caught);
+    assert.equal(graphError.code, "GRAPH_ERROR");
+    assert.match(graphError.message, /403/);
+    assert.equal(denied.mutRequests.length, 1);
   } finally { teardown(state); }
 });
 
@@ -545,15 +559,15 @@ test("lockout acknowledgement: all-users coverage without exclusions needs expli
       fixture({ reads: [broad] }).overrides,
     );
     assert.equal(record(record(record(preview).preview).lockout).level, "elevated");
-    assert.ok(strings(record(preview).help).some(hint => hint.includes("--acknowledge-lockout-risk")));
+    assert.ok(strings(record(preview).help).some(hint => hint.includes(`--acknowledge-risk ${String(record(preview).riskAcknowledgement)}`)));
     const refused = fixture({ reads: [broad] });
     const error = await executeArgv(updateArgs(["--state", "enabled", "--execute", "--confirm", policyId]), refused.overrides)
       .then(() => assert.fail("unacknowledged risk must refuse"), caught => caught);
-    assert.equal(error.code, "LOCKOUT_ACK_REQUIRED");
+    assert.equal(error.code, "RISK_ACK_REQUIRED");
     assert.equal(refused.mutRequests.length, 0);
     const f = fixture({ reads: [broad, broad, broad, broad] });
     const result = await executeArgv(updateArgs([
-      "--state", "enabled", "--execute", "--confirm", policyId, "--acknowledge-lockout-risk",
+      "--state", "enabled", "--execute", "--confirm", policyId, ...ack(preview),
     ]), f.overrides);
     assert.deepEqual(record(result).policy, { id: policyId });
     assert.equal(f.mutRequests.length, 1);
@@ -580,11 +594,11 @@ for (const targeting of [
     assert.equal(record(record(record(preview).preview).lockout).level, "elevated");
     await assert.rejects(
       executeArgv(updateArgs(["--state", "enabled", "--execute", "--confirm", policyId]), f.overrides),
-      { code: "LOCKOUT_ACK_REQUIRED" },
+      { code: "RISK_ACK_REQUIRED" },
     );
     assert.equal(f.mutRequests.length, 0);
     const result = await executeArgv(updateArgs([
-      "--state", "enabled", "--execute", "--confirm", policyId, "--acknowledge-lockout-risk",
+      "--state", "enabled", "--execute", "--confirm", policyId, ...ack(preview),
     ]), f.overrides);
     assert.deepEqual(record(result).policy, { id: policyId });
     assert.equal(f.mutRequests.length, 1);
@@ -602,7 +616,7 @@ for (const missing of ["excludeUsers", "excludeGroups"] as const) test(`omitted 
     const preview = await executeArgv(updateArgs(fields), f.overrides);
     assert.equal(record(record(record(preview).preview).lockout).available, false);
     await assert.rejects(
-      executeArgv(updateArgs([...fields, "--execute", "--confirm", policyId, "--acknowledge-lockout-risk"]), f.overrides),
+      executeArgv(updateArgs([...fields, "--execute", "--confirm", policyId, "--acknowledge-risk", "0000000000000000"]), f.overrides),
       { code: "OPERATION_BLOCKED", message: /stays disabled without lockout analysis/ },
     );
     assert.equal(f.mutRequests.length, 0);
@@ -619,7 +633,7 @@ for (const field of ["includeUsers", "includeGroups", "includeRoles", "excludeUs
     });
     const f = fixture({ reads: [policy] });
     await assert.rejects(
-      executeArgv(updateArgs(["--session-controls", "{}", "--execute", "--confirm", policyId, "--acknowledge-lockout-risk"]), f.overrides),
+      executeArgv(updateArgs(["--session-controls", "{}", "--execute", "--confirm", policyId, "--acknowledge-risk", "0000000000000000"]), f.overrides),
       { code: "OPERATION_BLOCKED" },
     );
     assert.equal(f.mutRequests.length, 0);
@@ -636,7 +650,7 @@ for (const readIndex of [1, 2] as const) test(`fresh read ${readIndex} rechecks 
     const f = fixture({ reads });
     await assert.rejects(
       executeArgv(updateArgs(["--session-controls", "{}", "--execute", "--confirm", policyId]), f.overrides),
-      { code: "LOCKOUT_ACK_REQUIRED" },
+      { code: "RISK_ACK_REQUIRED" },
     );
     assert.equal(f.mutRequests.length, 0);
   } finally { teardown(state); }
@@ -817,6 +831,81 @@ test("application mode uses the .default audience and succeeds", async () => {
     assert.ok(f.credCalls.length > 0);
     for (const [mode, , scopes] of f.credCalls) {
       if (mode === "application") assert.equal(scopes, undefined, "application credentials use the .default audience, never delegated scopes");
+    }
+  } finally { teardown(state); }
+});
+
+const otherTenant = "33333333-3333-4333-8333-333333333333";
+for (const [name, other, otherTenantId] of [["tenant", "soc-other-tenant", otherTenant], ["profile", "soc-second", tenant]] as const) {
+  test(`a digest from a preview on another ${name} is refused and nothing is sent`, async () => {
+    const state = setupProfiles();
+    try {
+      new Profiles().create(other, otherTenantId, client, "commercial", false);
+      enableWrites(state.dir);
+      enableWrites(state.dir, other);
+      const policy = allUsersPolicy({ state: "enabledForReportingButNotEnforced" });
+      const preview = await executeArgv(updateArgs(["--state", "enabled"]), fixture({ reads: [policy] }).overrides);
+      const f = fixture({ reads: [policy] });
+      const args = ["entra", "conditional-access", "policy", "update", "--id", policyId, "--profile", other, "--state", "enabled", "--execute", "--confirm", policyId, ...ack(preview)];
+      await assert.rejects(executeArgv(args, f.overrides), { code: "RISK_ACK_MISMATCH", message: /Nothing was sent/ });
+      assert.equal(f.mutRequests.length, 0);
+    } finally { teardown(state); }
+  });
+}
+
+for (const [name, change] of [
+  ["the break-glass user is removed from excludeUsers", (policy: ReturnType<typeof allUsersPolicy>) => ({ ...policy, conditions: { ...policy.conditions, users: { ...policy.conditions.users, excludeUsers: [] } } })],
+  ["mfa changes to block", (policy: ReturnType<typeof allUsersPolicy>) => ({ ...policy, grantControls: { operator: "OR", builtInControls: ["block"] } })],
+] as const) {
+  for (const readIndex of [0, 1, 2] as const) test(`execute read ${readIndex} refuses the acknowledged digest when ${name}`, async () => {
+    const state = setupProfiles();
+    try {
+      enableWrites(state.dir);
+      const scoped = allUsersPolicy({
+        state: "disabled",
+        conditions: { ...allUsersPolicy().conditions, clientAppTypes: ["exchangeActiveSync", "other"],
+          users: { includeUsers: ["All"], excludeUsers: ["99999999-9999-4999-8999-999999999999"], excludeGroups: [] } },
+      });
+      const preview = await executeArgv(updateArgs(["--state", "enabled"]), fixture({ reads: [scoped] }).overrides);
+      const reads: unknown[] = [scoped, scoped, scoped];
+      reads[readIndex] = change(scoped);
+      const changed = await executeArgv(updateArgs(["--state", "enabled"]), fixture({ reads: [change(scoped)] }).overrides);
+      assert.deepEqual(record(record(changed).preview).lockout, record(record(preview).preview).lockout, "the lockout level and findings alone do not change");
+      const f = fixture({ reads });
+      await assert.rejects(executeArgv(updateArgs(["--state", "enabled", "--execute", "--confirm", policyId, ...ack(preview)]), f.overrides),
+        { code: "RISK_ACK_MISMATCH", message: /Nothing was sent/ });
+      assert.equal(f.mutRequests.length, 0);
+    } finally { teardown(state); }
+  });
+}
+
+test("an unchanged policy that Graph returns in another order or with other annotations keeps the digest", async () => {
+  const state = setupProfiles();
+  try {
+    enableWrites(state.dir);
+    const base = allUsersPolicy();
+    const [one, two] = ["99999999-9999-4999-8999-999999999991", "99999999-9999-4999-8999-999999999992"];
+    const policy = (excludeUsers: string[], builtInControls: string[], context: string) => allUsersPolicy({
+      state: "disabled",
+      conditions: { ...base.conditions, users: { includeUsers: ["All"], excludeUsers, excludeGroups: [] } },
+      grantControls: { "authenticationStrength@odata.context": context, operator: "OR", builtInControls },
+    });
+    const preview = await executeArgv(updateArgs(["--state", "enabled"]), fixture({ reads: [policy([one!, two!], ["mfa", "compliantDevice"], "a")] }).overrides);
+    const f = fixture({ reads: [policy([two!, one!], ["compliantDevice", "mfa"], "b")] });
+    await executeArgv(updateArgs(["--state", "enabled", "--execute", "--confirm", policyId, ...ack(preview)]), f.overrides);
+    assert.equal(f.mutRequests.length, 1);
+  } finally { teardown(state); }
+});
+
+test("a malformed --acknowledge-risk digest is refused before any read", async () => {
+  const state = setupProfiles();
+  try {
+    enableWrites(state.dir);
+    for (const digest of ["ABCDEF0123456789", "abc", "0123456789abcdef0", "0123456789abcdeg", "0123456789abcdef,"]) {
+      const f = fixture();
+      await assert.rejects(executeArgv(updateArgs(["--state", "enabled", "--execute", "--confirm", policyId, "--acknowledge-risk", digest]), f.overrides),
+        { code: "VALIDATION_ERROR", message: /16 lower-case hexadecimal/ });
+      assert.equal(f.readRequests.length, 0);
     }
   } finally { teardown(state); }
 });

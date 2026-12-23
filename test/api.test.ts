@@ -141,6 +141,16 @@ for (const expand of ["members($expand=messages)", "members($expand=%6dessages)"
   assert.equal(f.requests.length, 0);
 });
 
+for (const [expand, profile] of [
+  ["members($expand=messages)", { ...delegatedProfile, enabledPacks: ["entra", "mail"] }],
+  ["members($expand=drive)", { ...delegatedProfile, sensitiveAreas: ["files"] }],
+] as const) test(`raw expansion ${expand} goes to Graph when the profile enables that area, and Graph's 403 is passed on`, async () => {
+  const f = read({ path: "/groups", query: `$expand=${encodeURIComponent(expand)}`, profile }, json(403, { error: { code: "Authorization_RequestDenied", message: "Insufficient privileges" } }));
+  await assert.rejects(f.run({}), error => record(error).code === "GRAPH_ERROR" && /403/.test(outputText(record(error).message)));
+  assert.equal(f.requests.length, 1);
+  assert.equal(new URL(f.requests[0]!.url).searchParams.get("$expand"), expand);
+});
+
 test("recovery keys remain redacted in singleton and buffered collection output", async () => {
   const singleton = read({ path: "/informationProtection/bitlocker/recoveryKeys/a" }, json(200, { id: "a", key: "recovery-secret" }));
   assert.deepEqual(await singleton.run({}), { id: "a", key: "***redacted***" });
@@ -187,21 +197,35 @@ test("raw resource without an id retains its array value and other properties", 
   assert.deepEqual(result.value, ["alpha", "beta"]);
 });
 
-test("delegated raw mail refuses shared scopes and another mailbox", async () => {
+test("delegated raw mail sends shared scopes and other mailboxes to Graph", async () => {
   const profile = { ...delegatedProfile, enabledPacks: ["entra", "mail"] } as const;
   const shared = read({ path: "/users/other@example.com/messages", profile, scopes: "https://graph.microsoft.com/Mail.Read.Shared" });
-  await assert.rejects(shared.run({}), error => record(error).code === "VALIDATION_ERROR");
-  const other = read({ path: "/users/other@example.com/messages", profile, scopes: "https://graph.microsoft.com/Mail.Read" });
-  await assert.rejects(other.run({}), error => record(error).code === "POLICY_DENIED");
-  assert.equal(other.requests.length, 0);
+  assert.equal((await shared.run({})).complete, true);
+  assert.equal(shared.requests.length, 1);
   const own = read({ path: "/me/messages", profile, scopes: "https://graph.microsoft.com/Mail.Read" });
   assert.equal((await own.run({})).complete, true);
+  const unrelated = read({ path: "/users/other@example.com/messages", profile, scopes: "https://graph.microsoft.com/User.Read.All" });
+  await assert.rejects(unrelated.run({}), error => record(error).code === "VALIDATION_ERROR");
+  assert.equal(unrelated.requests.length, 0);
 });
 
-test("encoded raw mail paths retain mailbox restrictions", async () => {
-  const f = read({ path: "/users/other@example.com/%6dessages", profile: { ...delegatedProfile, enabledPacks: ["entra", "mail"] }, scopes: "https://graph.microsoft.com/Mail.Read" });
-  await assert.rejects(f.run({}), error => record(error).code === "POLICY_DENIED");
+test("delegated raw mail settings refuse a MailboxSettings.Read.Shared scope Graph does not have", async () => {
+  const profile = { ...delegatedProfile, enabledPacks: ["entra", "mail"] } as const;
+  const f = read({ path: "/users/other@example.com/mailboxSettings", profile, scopes: "https://graph.microsoft.com/MailboxSettings.Read.Shared" });
+  await assert.rejects(f.run({}), error => record(error).code === "VALIDATION_ERROR"
+    && strings(record(error).suggestions).some(hint => /MailboxSettings\.Read has no \.Shared variant/.test(hint)));
   assert.equal(f.requests.length, 0);
+  const plain = read({ path: "/users/other@example.com/mailboxSettings", profile, scopes: "https://graph.microsoft.com/MailboxSettings.Read" });
+  assert.equal(plain.requests.length, 0);
+  await plain.run({});
+  assert.equal(plain.requests.length, 1);
+});
+
+test("Graph's 403 for another user's mailbox is passed on", async () => {
+  const f = read({ path: "/users/other@example.com/%6dessages", profile: { ...delegatedProfile, enabledPacks: ["entra", "mail"] }, scopes: "https://graph.microsoft.com/Mail.Read" },
+    json(403, { error: { code: "ErrorAccessDenied", message: "Access is denied." } }));
+  await assert.rejects(f.run({}), error => record(error).code === "GRAPH_ERROR" && /403/.test(outputText(record(error).message)));
+  assert.equal(f.requests.length, 1);
 });
 
 test("raw mail reads use the mail pack without the Entra pack", async () => {
@@ -217,12 +241,14 @@ for (const action of ["sendMail", "%73endMail", "microsoft.graph.sendMail"]) tes
   let sent = false;
   const args = { profile, method: "POST" as const, version: "v1.0", path, scopes: ["https://graph.microsoft.com/Mail.Send"], transport: async () => { sent = true; return { status: 202, headers: {}, body: "" }; } };
   await assert.rejects(session.rawWrite({ ...args, profile: { ...profile, enabledPacks: ["entra"] } }), error => /Pack mail/.test(outputText(record(error).message)));
-  await assert.rejects(session.rawWrite({ ...args, scopes: ["https://graph.microsoft.com/Mail.Send.Shared"] }), error => record(error).code === "POLICY_DENIED");
-  await assert.rejects(session.rawWrite(args), error => record(error).code === "POLICY_DENIED");
   assert.equal(sent, false);
+  assert.equal((await session.rawWrite({ ...args, scopes: ["https://graph.microsoft.com/Mail.Send.Shared"] })).kind, "success");
+  assert.equal(sent, true);
+  sent = false;
+  assert.equal((await session.rawWrite(args)).kind, "success");
+  assert.equal(sent, true);
   const own = await session.rawWrite({ ...args, path: `/me/${action}` });
   assert.equal(own.kind, "success");
-  assert.equal(sent, true);
 });
 
 test("temporary access passes are redacted in raw reads and write responses", async () => {

@@ -9,7 +9,7 @@ import { encodeGraphPathSegment, GRAPH_HOST, GraphSession, redactGraphValue } fr
 import { booleanEnv, movedError, validateApplicationProfile, validateDelegatedProfile, type AnyProfile } from "./profiles.js";
 import { statePath } from "./paths.js";
 import { PrivateFiles } from "./private-file.js";
-import { checkMailCredential, isMailRoute, MAIL_MESSAGE_SCOPE } from "./mail-authorization.js";
+import { MAIL_MESSAGE_SCOPE } from "./mail-authorization.js";
 import { saveMailBytes, binaryFetchTransport, type BinaryTransport } from "./mail-download.js";
 
 // Shared mutation coordinator for reviewed named mutation families.
@@ -93,7 +93,7 @@ export type MutationResult =
   | { kind: "dry-run"; preview: MutationPreview }
   | { kind: "noop"; preview: MutationPreview; auditId?: string; duplicate?: boolean }
   | { kind: "success"; preview: MutationPreview; auditId: string; status: number; response: unknown; responseUnreadable?: { code: "RESPONSE_INVALID"; httpStatus: number } }
-  | { kind: "failed"; preview: MutationPreview; auditId: string; status: number; response?: unknown }
+  | { kind: "failed"; preview: MutationPreview; auditId: string; status: number; graphCode?: string; response?: unknown }
   | { kind: "unknown"; preview: MutationPreview; auditId: string; httpStatus: number; guidance: string; response?: unknown };
 
 // The immutable tenant and operation scope: copied from the hand-edited
@@ -153,7 +153,6 @@ export type MutationAuthorization = {
   readonly method: MutationMethod;
   readonly url: string;
   readonly raw?: boolean;
-  readonly mailboxes?: readonly string[];
 };
 
 export type MutationResponse = { status: number; body: unknown };
@@ -258,7 +257,7 @@ function decodeMutationBody(response: MutationTransportResponse): unknown {
       "GRAPH_ERROR", [
         "Check the catalogue permission and role guidance for this operation",
         "A 403 never proves which prerequisite is missing; do not retry blindly",
-      ], { httpStatus: response.status });
+      ], { httpStatus: response.status, ...(fault?.code ? { graphCode: fault.code } : {}) });
   }
   if (response.status === 404) {
     throw mutationFailure(`Graph reports the mutation target as not found or inaccessible (404); Graph does not distinguish missing from hidden`,
@@ -292,7 +291,7 @@ export function createMutationSender(args: {
   const { delegated, application, transport, files = new PrivateFiles() } = args;
   const bound = args.profile.mode === "application" ? validateApplicationProfile(args.profile, files) : validateDelegatedProfile(args.profile, files);
 
-  async function credential(scopes: string[] | undefined, signal?: AbortSignal, mailboxes: readonly string[] = []): Promise<string> {
+  async function credential(scopes: string[] | undefined, signal?: AbortSignal): Promise<string> {
     signal?.throwIfAborted();
     if (bound.mode === "delegated") {
       if (scopes === undefined) {
@@ -300,9 +299,7 @@ export function createMutationSender(args: {
           "Pass the operation's documented delegated permission using full https://graph.microsoft.com/ scope names",
         ]);
       }
-      const acquired = await delegated.credential(bound, scopes);
-      for (const mailbox of mailboxes) checkMailCredential(bound, acquired, mailbox === "me" ? undefined : mailbox);
-      return acquired.token;
+      return (await delegated.credential(bound, scopes)).token;
     }
     if (scopes !== undefined) {
       throw new AxiError("Application profiles use the configured Graph .default audience; delegated scopes are unavailable", "VALIDATION_ERROR", [
@@ -344,11 +341,7 @@ export function createMutationSender(args: {
       // Provider checks bind the acquired credential to the snapshotted
       // tenant and client; a credential for another identity fails here and
       // nothing is sent.
-      const segments = new URL(authorization.url).pathname.split("/").slice(2).map(segment => decodeURIComponent(segment));
-      const mail = isMailRoute(segments);
-      const mailbox = segments[0]?.toLowerCase() === "me" ? "me" : segments[0]?.toLowerCase() === "users" ? segments[1] ?? "" : "";
-      if (authorization.raw && mail && options?.scopes?.some(scope => /\.shared$/i.test(scope))) throw new AxiError("Shared mailbox scopes are unsupported", "POLICY_DENIED");
-      const token = await credential(options?.scopes, options?.signal, [...(mail ? [mailbox] : []), ...(authorization.mailboxes ?? [])]);
+      const token = await credential(options?.scopes, options?.signal);
       options?.signal?.throwIfAborted();
       assertMutationDestination(authorization.url);
       if (readOnlyForced()) {
@@ -475,13 +468,12 @@ export async function sendRawMutation(args: {
   const url = rawMutationUrl(request, validated.rawBatch === true);
   const body = serialize(request.payload);
   const batch = isRawBatch(request.path);
-  let mailboxes: string[] = [];
   if (batch) {
     if (request.method !== "POST") throw new AxiError("Batch requests require POST", "POLICY_DENIED");
-    mailboxes = session.authorizeBatch(validated, request.version, body === undefined ? undefined : JSON.parse(body), scopes);
+    session.authorizeBatch(validated, request.version, body === undefined ? undefined : JSON.parse(body), scopes);
   }
   const sender = createMutationSender({ profile: validated, delegated, application, transport, files });
-  const authorization = Object.freeze({ nonce: randomUUID(), method: request.method, url, raw: true, mailboxes });
+  const authorization = Object.freeze({ nonce: randomUUID(), method: request.method, url, raw: true });
   authorizations.set(authorization, sender);
   let sent: MutationResponse;
   try {
@@ -757,7 +749,8 @@ export function createMutationCoordinator(args: {
       }
       if (httpStatus >= 400 && httpStatus < 500 && httpStatus !== 408) {
         recordAudit({ ...meta, kind: "outcome", httpStatus, outcome: "FAILED" });
-        return { kind: "failed", preview: seen, auditId: id, status: httpStatus };
+        const graphCode = mutationGraphFault(error)?.code;
+        return { kind: "failed", preview: seen, auditId: id, status: httpStatus, ...(graphCode ? { graphCode } : {}) };
       }
       recordAudit({ ...meta, kind: "outcome", httpStatus, outcome: "OUTCOME_UNKNOWN" });
       return {
@@ -793,7 +786,6 @@ export function createMutationCoordinator(args: {
       const credential = validated.mode === "delegated"
         ? await delegated.credential(validated, [MAIL_MESSAGE_SCOPE])
         : await application.credential(validated);
-      checkMailCredential(validated, credential, mailbox === "me" ? undefined : mailbox);
       enforceWriteGates(definition);
       result = await saveMailBytes({ path: options.out, url, token: credential.token, attachment, transport: args.binaryTransport ?? binaryFetchTransport });
     } catch (error) {

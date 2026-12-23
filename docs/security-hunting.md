@@ -1,6 +1,6 @@
 # Defender XDR advanced hunting
 
-`mg-axi security hunting query --file hunt.kql --profile soc --timespan P7D --limit 1000` runs a reviewed read-only Graph POST to `/security/runHuntingQuery`.
+`mg-axi security hunting query --file hunt.kql --profile soc --timespan P7D --limit 1000` runs the Graph advanced hunting POST to `/security/runHuntingQuery`.
 Save this example as `hunt.kql`:
 
 ```kql
@@ -28,12 +28,14 @@ Microsoft's service limits are 100000 rows, 50 MB and three minutes per request,
 See [runHuntingQuery](https://learn.microsoft.com/en-us/graph/api/security-security-runhuntingquery?view=graph-rest-1.0), [security quotas](https://learn.microsoft.com/en-us/graph/api/resources/security-api-overview?view=graph-rest-1.0#quotas-and-resource-allocation), and [permission consent](https://learn.microsoft.com/en-us/graph/permissions-reference#threathuntingreadall).
 
 KQL input is file-only and is never echoed in results or server errors.
-The local validator accepts one table pipeline, ordinary quoted strings, `//` comments, balanced parentheses/brackets, and the following operators: `where`, `project`, `project-away`, `project-rename`, `project-reorder`, `extend`, `summarize`, `distinct`, `count`, `take`, `limit`, `top`, `sort`, `order`.
-Only reviewed scalar and aggregate function calls are accepted, including `ago`, `datetime`, `bin`, `count`, `dcount`, `sum`, `arg_max`, `tostring`, `parse_json` and `parse_url`; the exact allowlist lives in [security-hunting.ts](../src/security-hunting.ts).
-The table allowlist covers `DeviceEvents`, `DeviceProcessEvents`, `DeviceNetworkEvents`, `DeviceFileEvents`, `DeviceFileCertificateInfo`, `DeviceRegistryEvents`, `DeviceLogonEvents`, `DeviceImageLoadEvents`, `DeviceInfo`, `DeviceNetworkInfo`, `DeviceTvmSoftwareInventory`, `DeviceTvmSoftwareVulnerabilities`, `DeviceTvmSoftwareVulnerabilitiesKB`, `EmailEvents`, `EmailPostDeliveryEvents`, `EmailUrlInfo`, `EmailAttachmentInfo`, `UrlClickEvents`, `IdentityLogonEvents`, `IdentityQueryEvents`, `IdentityDirectoryEvents`, `CloudAppEvents`, `AlertInfo`, `AlertEvidence`, `BehaviorInfo`, `BehaviorEntities`, `ExposureGraphNodes` and `ExposureGraphEdges`.
-Everything outside this restricted grammar is refused before credentials: semicolon statements (including trailing semicolons), `let`/`set`, dot-prefixed control commands, stored/source functions, qualified functions, external data, plugins (`evaluate`/`invoke`), joins/unions, nested query pipelines and block comments.
-Microsoft's reference Kusto parser checks syntax locally before the allowlist and before credentials or network access.
-Syntax failures keep `VALIDATION_ERROR` (exit 2) and include up to five diagnostics with line, column, code, token and message; allowlist failures also identify the offending token and position.
+Microsoft documents advanced hunting as a read: [runHuntingQuery](https://learn.microsoft.com/en-us/graph/api/security-security-runhuntingquery?view=graph-rest-1.0) lists `ThreatHunting.Read.All` as its only permission, and the [permissions reference](https://learn.microsoft.com/en-us/graph/permissions-reference#threathuntingreadall) describes that permission as running hunting queries.
+mg-axi therefore sends the KQL as written, including comments, `let` statements, joins, unions, plugins and stored functions, and Defender decides which plugins and functions the account may run.
+A Kusto management command, a statement that starts with a dot, is not a query.
+Microsoft's parser classifies every block of the text and each statement start is checked, so a management command anywhere in the file is refused before credentials.
+`externaldata` makes Microsoft fetch the URL the query names, so any text placed in that URL, including query results, leaves the tenant.
+Before credentials, Microsoft's reference Kusto parser checks syntax locally, trailing semicolons and whitespace are removed, and the row cap is appended on a new line.
+A query that would no longer parse with the cap appended, for example one ending in a semicolon followed by a comment, is refused before credentials.
+Syntax failures and management-command refusals keep `VALIDATION_ERROR` (exit 2) and include up to five diagnostics with line, column, code, token and message.
 Queries and quoted literals are never printed as error excerpts.
 Successful parsing prints no validation claim: table/column availability, types and permissions are still checked by Graph.
 Recognized hunting 400 errors expose only the semantic/syntax error class and line/column, with an opaque fallback for unknown shapes.

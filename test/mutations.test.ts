@@ -186,11 +186,11 @@ for (const request of [
   });
 }
 
-test("raw batch rejects a delegated request for another mailbox", async () => {
+test("raw batch sends a delegated request for another mailbox to Graph", async () => {
   const f = fixture();
   const profile: DelegatedProfile = { ...delegatedProfile, enabledPacks: ["entra", "mail"], rawBatch: true };
-  await assert.rejects(sendRaw(f, profile, { method: "POST", version: "v1.0", path: "/v1.0/$batch", payload: { requests: [{ id: "1", method: "GET", url: "/users/other/messages" }] } }, ["https://graph.microsoft.com/Mail.ReadBasic"]), { code: "POLICY_DENIED" });
-  assert.equal(f.requests.length, 0);
+  await sendRaw(f, profile, { method: "POST", version: "v1.0", path: "/v1.0/$batch", payload: { requests: [{ id: "1", method: "GET", url: "/users/other/messages" }] } }, ["https://graph.microsoft.com/Mail.ReadBasic.Shared"]);
+  assert.equal(f.requests.length, 1);
 });
 
 test("opening raw writes leaves named writes outside the operation allowlist gated", async () => {

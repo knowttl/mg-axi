@@ -259,6 +259,19 @@ test("two secrets in recipients on the rule show redacted and still give differe
   address = `USER+${secret("eyJzdWIiOiJ0ZXN0In0")}@Contoso.example`;
   assert.equal(records(record(await execute()).results)[0]!.status, "success"); assert.equal(f.writes.length, 1);
 });
+test("swapping one of several redacted recipients, or its action, needs a new preview", async t => {
+  const secret = (payload: string) => `user+${["eyJhbGciOiJIUzI1NiJ9", payload, "c2lnbmF0dXJlLXZhbHVl"].join(".")}@contoso.example`;
+  const to = (...addresses: string[]) => addresses.map(address => ({ emailAddress: { address } }));
+  const a = secret("eyJzdWIiOiJ0ZXN0In0"), b = secret("eyJzdWIiOiJvdGhlciJ9"), c = secret("eyJzdWIiOiJ0aGlyZCJ9");
+  let actions: unknown = { forwardTo: to(a, b) };
+  const f = fixture(t, "update", { read: id => response({ id, isReadOnly: false, actions }) });
+  const flags = ack(record(await f.run([], "soc", "me", "Rule+ID=")));
+  const execute = async () => records(record(await f.run(["--execute", "--confirm", "Rule+ID=", ...flags], "soc", "me", "Rule+ID=")).results)[0]!;
+  for (actions of [{ forwardTo: to(a, c) }, { redirectTo: to(a, b) }, { forwardAsAttachmentTo: to(a, b) }]) assert.equal((await execute()).code, "RISK_ACK_MISMATCH");
+  assert.equal(f.writes.length, 0);
+  actions = { forwardTo: to(b, a) };
+  assert.equal((await execute()).status, "success");
+});
 test("the digest compares file recipients to Graph's in one form and the file is sent as written", async t => {
   const written = { isEnabled: true, actions: { forwardTo: [{ emailAddress: { address: "Zed@Contoso.example" } }, { emailAddress: { address: "abe@contoso.example" } }] } };
   const tidy = { isEnabled: true, actions: { forwardTo: [{ emailAddress: { address: "abe@contoso.example" } }, { emailAddress: { address: "zed@contoso.example" } }] } };

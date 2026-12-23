@@ -130,8 +130,9 @@ export async function writeMailRules(args: {
   const assess = (id: string, actions?: unknown, currentDigest?: string): void => {
     if (deleting) return;
     const current = highRiskFacts(actions), currentWarning = highRiskWarning(`Rule ${id} currently has`, actions);
+    if (Object.keys(current).length && !currentDigest) throw new AxiError("Graph returned rule actions that could not be compared", "GRAPH_ERROR");
     if (currentWarning && !warnings.includes(currentWarning)) warnings.push(currentWarning);
-    const risk = Object.keys(payloadRisk).length || Object.keys(current).length ? { proposed: payloadRisk, current, ...(currentDigest ? { currentDigest } : {}) } : null;
+    const risk = Object.keys(payloadRisk).length || Object.keys(current).length ? { proposed: payloadRisk, current, currentDigest } : null;
     const summary = [payloadWarning, currentWarning].filter(Boolean).join(". ");
     const digest = acknowledgement.check({ operation, target: `${mailbox}/${id}`, payload: digestPayload(payload), risk, summary });
     if (digest !== undefined) digests.set(id, digest);

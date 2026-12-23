@@ -173,7 +173,7 @@ export interface ExecuteArgs {
   rawDigest?: RawDigest;
 }
 
-export interface RawDigest { of(body: unknown): unknown; value?: string }
+export interface RawDigest { of(body: unknown): unknown; value?: string | undefined }
 
 export interface CollectionBudget {
   maxRequests?: number;
@@ -861,10 +861,13 @@ function valuesOf(operation: SessionOperation, response: TransportResponse, body
   return value;
 }
 
-function decodeReadBody(operation: SessionOperation, response: TransportResponse): unknown {
+function decodeReadBody(operation: SessionOperation, response: TransportResponse, rawDigest?: RawDigest): unknown {
   if (!response.body) throw new ResponseShapeError(`Graph returned an empty success body for ${operation.id}`, operation, response);
   try {
-    return redact(JSON.parse(response.body), operation.disposition !== "raw");
+    const body: unknown = JSON.parse(response.body);
+    // Inside this try, so an error that quotes the raw body never leaves it.
+    if (rawDigest) rawDigest.value = createHash("sha256").update(JSON.stringify(rawDigest.of(body)) ?? "").digest("hex");
+    return redact(body, operation.disposition !== "raw");
   } catch {
     throw new ResponseShapeError(`Graph returned a non-JSON success body for ${operation.id}`, operation, response);
   }
@@ -929,6 +932,7 @@ export class GraphSession {
   }
 
   async execute(args: ExecuteArgs): Promise<unknown> {
+    if (args.rawDigest) args.rawDigest.value = undefined;
     checkOperation(args.operation);
     const operation = sessionOperation(args);
     const profile = validateProfile(args.profile, this.files);
@@ -1336,19 +1340,18 @@ export class GraphSession {
         await clock.sleep(wait, signal);
         continue;
       }
-      const result = opts.scalar === true ? this.translateScalar(operation, response) : this.translate(operation, response);
+      const result = opts.scalar === true ? this.translateScalar(operation, response) : this.translate(operation, response, opts.rawDigest);
       signal?.throwIfAborted();
       if (clock.now() >= deadline) throw new AxiError(`Graph deadline for ${operation.id} is exceeded`, "GRAPH_ERROR", ["Narrow the query before retrying"]);
-      if (opts.rawDigest && response.body) opts.rawDigest.value = createHash("sha256").update(JSON.stringify(opts.rawDigest.of(JSON.parse(response.body))) ?? "").digest("hex");
       return result;
     }
   }
 
-  private translate(operation: SessionOperation, response: TransportResponse): unknown {
+  private translate(operation: SessionOperation, response: TransportResponse, rawDigest?: RawDigest): unknown {
     const status = response.status;
     if (status === 204 || status === 205) return null;
     if (status >= 200 && status < 300) {
-      return decodeReadBody(operation, response);
+      return decodeReadBody(operation, response, rawDigest);
     }
     throw this.translateError(operation, response);
   }

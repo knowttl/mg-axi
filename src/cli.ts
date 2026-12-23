@@ -1576,8 +1576,11 @@ export async function executeArgv(argv: string[], overrides: DispatchOverrides =
 
 export async function main() {
   const { command } = invocation();
+  // Rewrite only command positions so prose such as "outside mg-axi scope" keeps the product name.
+  const commandWords = [...new Set(LEAVES.map(leaf => leaf.path.split(" ")[0]))].join("|");
+  const commandPrefix = new RegExp(`(^|[ \`])(?:npx -y @knowttl\\/mg-axi|mg-axi)(?= (?:--|(?:${commandWords})(?![\\w-])))`, "g");
   const hints = (values: string[]) => values.map(value => value.includes("\n") ? value
-    : value.replace(/(^|[ `])(?:npx -y @knowttl\/mg-axi|mg-axi)(?= )/g, (_match, prefix: string) => `${prefix}${command}`));
+    : value.replace(commandPrefix, (_match, prefix: string) => `${prefix}${command}`));
   const withHints = (output: string | Record<string, unknown>) => {
     if (typeof output !== "string" && Array.isArray(output.help)) return { ...output, help: hints(output.help) };
     return output;

@@ -479,7 +479,7 @@ for (const method of ["execute", "collect"] as const) {
     "https://graph.microsoft.com/Policy.ReadWrite.ConditionalAccess",
     "https://graph.microsoft.com/Mail.Write.All",
     "https://graph.microsoft.com/User.EnableDisableAccount.All",
-    "https://graph.microsoft.com/Mail.Read.Shared",
+    "https://graph.microsoft.com/Mail.ReadWrite.Shared",
     "https://example.invalid/User.Read.All",
     "User.Read.All",
   ] as const) test(`${method} rejects unsupported read scope ${scope} before credentials`, async () => {

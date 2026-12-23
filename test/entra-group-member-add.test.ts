@@ -282,15 +282,29 @@ test("404 reports the group or user as not found with identifier guidance", asyn
   });
 });
 
-test("role-assignable groups are refused before sending with role-management guidance", async () => {
+test("role-assignable group previews warn about the role-management prerequisite and send nothing", async () => {
   const f = fixture({ group: { ...plainGroup, isAssignableToRole: true } });
+  const result = await f.run({});
+  assert.equal(record(result.membership).status, "preview");
+  assert.ok(strings(result.warnings).some(line => /role-assignable/i.test(line) && /RoleManagement\.ReadWrite\.Directory/.test(line)));
+  assert.equal(f.postRequests.length, 0);
+});
+
+test("role-assignable groups go to Graph after confirmation and its 403 is passed on", async () => {
+  const f = fixture({ group: { ...plainGroup, isAssignableToRole: true }, post: { status: 403, headers: {}, body: JSON.stringify({ error: { code: "Authorization_RequestDenied", message: "Insufficient privileges to complete the operation." } }) } });
   await assert.rejects(f.run({ execute: true, confirm: gid }), error => {
-    assert.equal(record(error).code, "OPERATION_BLOCKED");
-    return /role-assignable/i.test(outputText(record(error).message))
+    assert.equal(record(error).code, "GRAPH_ERROR");
+    return /403/.test(outputText(record(error).message))
       && strings(record(error).suggestions).some(hint => /RoleManagement\.ReadWrite\.Directory/.test(hint));
   });
-  assert.equal(f.postRequests.length, 0);
-  assert.throws(() => readFileSync(f.journalPath, "utf8"), /ENOENT/);
+  assert.equal(f.postRequests.length, 1);
+});
+
+test("role-assignable groups are added when Graph allows it", async () => {
+  const f = fixture({ group: { ...plainGroup, isAssignableToRole: true } });
+  const result = await f.run({ execute: true, confirm: gid, scopes: `${WRITE_SCOPE},https://graph.microsoft.com/RoleManagement.ReadWrite.Directory` });
+  assert.equal(record(result.membership).status, "added");
+  assert.equal(f.postRequests.length, 1);
 });
 
 test("dynamic-membership groups are refused before sending", async () => {
@@ -336,11 +350,11 @@ for (const [groupType, group] of [["security", plainGroup], ["Microsoft 365", m3
 }
 
 for (const state of [undefined, "false", 0, {}, []]) {
-  test(`unknown role-assignable state ${JSON.stringify(state)} fails closed before sending`, async () => {
+  test(`role-assignable state ${JSON.stringify(state)} leaves the decision to Graph`, async () => {
     const f = fixture({ group: { ...plainGroup, isAssignableToRole: state } });
-    await assert.rejects(f.run({ execute: true, confirm: gid }), { code: "OPERATION_BLOCKED" });
-    assert.equal(f.postRequests.length, 0);
-    assert.throws(() => readFileSync(f.journalPath, "utf8"), /ENOENT/);
+    const result = await f.run({ execute: true, confirm: gid });
+    assert.equal(record(result.membership).status, "added");
+    assert.equal(f.postRequests.length, 1);
   });
 }
 

@@ -629,7 +629,7 @@ export const LEAVES: Leaf[] = [
     cursor: groupRead.cursor,
     scopes: groupRead.scopes,
   }, examples: ["mg-axi entra group member-of list --group <group-id> --profile soc", "mg-axi entra group member-of list --group <group-id> --transitive --profile soc"] },
-  { path: "entra group member add", description: "Add one user to a non-role-assignable security or Microsoft 365 group (WRITE-01). User members need D/A GroupMember.ReadWrite.All; delegated callers additionally need a groups role such as Groups Administrator. Role-assignable, dynamic and distribution groups are refused before sending; an already-member user is a no-op", operation: "POST:/groups/{group-id}/members/$ref", flags: {
+  { path: "entra group member add", description: "Add one user to a security or Microsoft 365 group (WRITE-01). User members need D/A GroupMember.ReadWrite.All; delegated callers additionally need a groups role such as Groups Administrator. Role-assignable groups preview with a warning and Graph decides: they also need RoleManagement.ReadWrite.Directory and Privileged Role Administrator. Dynamic and distribution groups are refused before sending; an already-member user is a no-op", operation: "POST:/groups/{group-id}/members/$ref", flags: {
     ...common,
     group: { value: "group-id", required: true, description: "Group object ID that gains the member; --confirm repeats this ID" },
     user: { value: "user-object-id", required: true, description: "User object ID verified before preview and sending; user reads need delegated User.ReadBasic.All or application User.Read.All; the write uses a directoryObjects $ref; UPNs are not resolved" },
@@ -1924,7 +1924,7 @@ export const LEAVES: Leaf[] = [
     "session-controls": { value: "json-object", description: "Reviewed field: full sessionControls block as a JSON object" },
     execute: { description: "Send the PATCH after preview; without it the command only previews the diff and lockout analysis and journals nothing" },
     confirm: { value: "policy-id", description: "Required with --execute: repeat the --id value exactly" },
-    "acknowledge-lockout-risk": { description: "Required with --execute when the preview reports elevated lockout risk" },
+    "acknowledge-lockout-risk": { description: "Required with --execute when the preview reports elevated or critical lockout risk" },
   }, examples: ["mg-axi entra conditional-access policy update --id <policy-id> --state disabled --profile soc", "mg-axi entra conditional-access policy update --id <policy-id> --state enabled --execute --confirm '<policy-id>' --profile soc"] },
   { path: "entra conditional-access named-location list", description: "List Conditional Access named locations with compact properties (id, displayName)", operation: "GET:/identity/conditionalAccess/namedLocations", flags: {
     ...common,
@@ -2837,9 +2837,9 @@ for (const method of ["post", "put", "patch", "delete"]) LEAVES.push({ path: `ap
   confirm: { value: "path", description: "Accepted for compatibility; raw writes need no confirmation" },
 }, examples: [`mg-axi api ${method} /users/example --body '{}'`] });
 
-LEAVES.push({ path: "security hunting query", description: "Run one read-only Defender XDR KQL table pipeline from a file; requires the security pack and ThreatHunting.Read.All; no paging API exists", operation: "POST:/security/microsoft.graph.security.runHuntingQuery", flags: {
+LEAVES.push({ path: "security hunting query", description: "Run one Defender XDR advanced hunting query from a file, as written; Microsoft documents it as a read; requires the security pack and ThreatHunting.Read.All; no paging API exists", operation: "POST:/security/microsoft.graph.security.runHuntingQuery", flags: {
   ...common,
-  file: { value: "path", required: true, description: "UTF-8 KQL file; one table pipeline only, no statements, control commands, subqueries or plugins; query text is never echoed" },
+  file: { value: "path", required: true, description: "UTF-8 KQL file sent as written after a local syntax check, with a row cap appended; query text is never echoed" },
   timespan: { value: "ISO-8601-duration", default: "P1D", description: "Server time window looking backwards from now; whole days or hours/minutes/seconds, at most 30 days" },
   limit: { value: "positive-integer", default: "100", description: "Cap result rows at 1-10000; overflow is reported, with no cursor; narrow the time window or query to retrieve more" },
   full: { description: "Disable recursive 500-character string truncation; redaction, time window and row cap still apply" },
@@ -2847,13 +2847,13 @@ LEAVES.push({ path: "security hunting query", description: "Run one read-only De
 
 const mailFolderRead: Record<string, Flag> = {
   ...common,
-  mailbox: { value: "user-id|upn|me", required: true, description: "Mailbox to read; delegated access is restricted to the signed-in user's own mailbox; me is delegated only" },
+  mailbox: { value: "user-id|upn|me", required: true, description: "Mailbox to read; Graph and Exchange permissions decide which mailboxes the account reaches; me is delegated only" },
   fields: { value: "comma-separated-properties", description: "Reviewed folder properties: id, displayName, totalItemCount, unreadItemCount, parentFolderId, childFolderCount, isHidden" },
   full: { description: "Disable 500-character string truncation; redaction and bounds remain" },
 };
 const mailFolderWrite: Record<string, Flag> = {
   ...common,
-  mailbox: { value: "user-id|upn|me", required: true, description: "Mailbox to change; delegated own mailbox only; me is delegated only; opt-in mail pack required" },
+  mailbox: { value: "user-id|upn|me", required: true, description: "Mailbox to change; Graph and Exchange permissions decide which mailboxes the account reaches; me is delegated only; opt-in mail pack required" },
   execute: { description: "Apply the change; default is a preview; requires allowWrites and the exact operation in writes.operations" },
   confirm: { value: "exact-name|identical-id-list", description: "Required with --execute: repeat --name exactly, or every --ids target in identical order" },
   full: { description: "Disable 500-character preview and returned-ID truncation; redaction remains" },
@@ -2872,7 +2872,7 @@ const mailRuleWrite: Record<string, Flag> = {
   ...mailFolderWrite,
   confirm: { value: "display-name|identical-id-list", description: "Required with --execute: repeat the file displayName for create, or every --ids target in identical order" },
 };
-const ruleFile: Flag = { value: "path", required: true, description: "UTF-8 JSON rule file, at most 64 KiB; reviewed fields only; forwarding, redirect and permanentDelete forbidden. Create requires displayName, sequence, isEnabled, conditions and actions; update accepts partial fields and refuses existing prohibited actions" };
+const ruleFile: Flag = { value: "path", required: true, description: "UTF-8 JSON rule file, at most 64 KiB; reviewed fields only; forwarding, redirect and permanentDelete actions preview a warning and need the same --confirm. Create requires displayName, sequence, isEnabled, conditions and actions; update accepts partial fields and refuses existing prohibited actions" };
 const ruleIds: Flag = { value: "comma-separated-rule-ids", required: true, description: "1 to 20 distinct inbox rule IDs; sequential execution stops on failure or uncertainty; read-only rules refused" };
 LEAVES.push({ path: "mail rule create", description: "Create an inbox rule through gated writes; delegated MailboxSettings.Read plus MailboxSettings.ReadWrite or scoped Exchange Application MailboxSettings.ReadWrite", operation: "POST:/users/{user-id}/mailFolders/{mailFolder-id}/messageRules", flags: {
   ...mailRuleWrite, file: ruleFile,
@@ -2885,7 +2885,7 @@ LEAVES.push({ path: "mail rule delete", description: "Delete inbox rules through
 }, examples: ["mg-axi mail rule delete --mailbox me --ids <rule-id> --profile soc", "mg-axi mail rule delete --mailbox me --ids <id1>,<id2> --execute --confirm <id1>,<id2> --profile soc"] });
 const mailMessageWrite: Record<string, Flag> = {
   ...common,
-  mailbox: { value: "user-id|upn|me", required: true, description: "Mailbox to change; delegated own mailbox only; me is delegated only" },
+  mailbox: { value: "user-id|upn|me", required: true, description: "Mailbox to change; Graph and Exchange permissions decide which mailboxes the account reaches; me is delegated only" },
   ids: { value: "comma-separated-message-ids", required: true, description: "1 to 20 distinct IDs, processed sequentially; stops at the first failed or unknown outcome" },
   execute: { description: "Apply the change; default is a preview. Requires allowWrites and the exact mail.message operation in writes.operations" },
   confirm: { value: "identical-id-list", description: "Required with --execute: every --ids target in exactly the same order" },

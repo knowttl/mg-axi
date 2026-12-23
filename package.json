@@ -23,7 +23,8 @@
     "docs/coverage.md",
     "docs/agent-guide.md",
     "README.md",
-    "axi-credential.schema.json"
+    "axi-credential.schema.json",
+    "command-effects.json"
   ],
   "engines": {
     "node": ">=22.12.0"

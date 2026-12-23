@@ -265,11 +265,10 @@ test("mark skips sending if a fresh read already has the desired state", async t
   assert.equal(f.journal().at(-1)!.outcome, "NOT_SENT");
 });
 
-test("explicit mailbox identity is checked again on write credential acquisition", async t => {
+test("the signed-in account name does not limit which mailbox a write targets", async t => {
   const f = fixture(t, actions[2]!, { username: count => count > 2 ? "other@contoso.example" : mailbox });
   const result = record(await f.run(["--execute", "--confirm", "a"], "soc", mailbox, "a"));
-  assert.equal(records(result.results)[0]!.code, "POLICY_DENIED"); assert.equal(f.writes.length, 0);
-  assert.equal(f.journal().at(-1)!.outcome, "NOT_SENT");
+  assert.equal(records(result.results)[0]!.status, "success"); assert.equal(f.writes.length, 1);
 });
 
 test("mail selection accepts the 20-ID boundary", async t => {
@@ -303,10 +302,15 @@ test("forced read-only refuses all mail write requests before credentials", asyn
   assert.equal(f.credentials.length, 0); assert.equal(f.reads.length, 0); assert.equal(f.writes.length, 0);
 });
 
-test("application me and delegated other-mailbox writes are refused", async t => {
+test("application me writes are refused before credentials", async t => {
   const f = fixture(t, actions[2]!);
   await assert.rejects(f.run([], "batch", "me"), { code: "POLICY_DENIED" });
   assert.equal(f.credentials.length, 0);
-  const result = record(await f.run([], "soc", "other@contoso.example"));
-  assert.equal(records(result.results)[0]!.code, "POLICY_DENIED"); assert.equal(f.reads.length, 0); assert.equal(f.writes.length, 0);
+});
+
+test("delegated writes to another mailbox go to Graph and its 403 is passed on", async t => {
+  const f = fixture(t, actions[2]!, { write: () => ({ status: 403, headers: {}, body: '{"error":{"code":"ErrorAccessDenied","message":"Access is denied."}}' }) });
+  const result = record(await f.run(["--execute", "--confirm", "a"], "soc", "other@contoso.example", "a"));
+  assert.equal(records(result.results)[0]!.status, "failed"); assert.equal(f.writes.length, 1);
+  assert.ok(f.writes[0]!.url.includes("/users/other%40contoso.example/"));
 });

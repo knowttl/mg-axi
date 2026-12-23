@@ -100,7 +100,9 @@ The table describes permission choices, not automatic consent or authority.
 The WRITE-01 implementation in [entra-group-member-add](../src/entra-group-member-add.ts) classifies membership adds as disruptive; command usage, enablement and permission requirements are owned by [write and permission reference](writes.md).
 The $ref body carries exactly `{"@odata.id": "https://graph.microsoft.com/v1.0/directoryObjects/<user-id>"}`; both identifiers must be object IDs.
 The user is verified through `GET:/users/{user-id}` with `$select=id` before preview or no-op detection and again before sending; failed or malformed user reads block the operation.
-Group `isAssignableToRole` must be explicitly false or null; true, missing and malformed values are refused.
+Graph decides role-assignable groups.
+When `isAssignableToRole` is true, the preview warns that Graph needs RoleManagement.ReadWrite.Directory and Privileged Role Administrator, and `--confirm` is the acknowledgement.
+A missing or malformed value goes to Graph, which refuses the add if the caller lacks the grant.
 Desired state is read through `GET:/groups/{group-id}/members` in the preview and rechecked before the single send; an incomplete member window proceeds to the POST where a duplicate 400 lands as a no-op.
 
 The WRITE-04 implementation in [entra-ca-policy-update](../src/entra-ca-policy-update.ts) supplies a READ-03 policy-show reread callback to the coordinator, reapplying lockout gates on each fresh effective policy before the single send.

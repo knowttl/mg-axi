@@ -189,11 +189,17 @@ for (const args of [["--body", "mime"], ["--id", ""], ["--fields", "body"], ["--
   assert.equal(f.credentials.length, 0);
 });
 
-for (const [profile, target, credentials] of [["batch", "me", 0], ["soc", "other@contoso.example", 1]] as const) test(`message show refuses mailbox access for ${profile}/${target}`, async t => {
+test("message show refuses application me before credentials", async t => {
   const f = fixture(t);
-  await assert.rejects(f.show([], profile, target), { code: "POLICY_DENIED" });
+  await assert.rejects(f.show([], "batch", "me"), { code: "POLICY_DENIED" });
   assert.equal(f.requests.length, 0);
-  assert.equal(f.credentials.length, credentials);
+  assert.equal(f.credentials.length, 0);
+});
+
+test("message show sends another mailbox to Graph and passes its 403 on", async t => {
+  const f = fixture(t, () => ({ status: 403, headers: {}, body: JSON.stringify({ error: { code: "ErrorAccessDenied", message: "Access is denied." } }) }));
+  await assert.rejects(f.show([], "soc", "other@contoso.example"), error => record(error).code === "GRAPH_ERROR" && /403/.test(text(record(error).message)));
+  assert.equal(f.requests.length, 1);
 });
 
 test("message show requires the opt-in mail pack before credentials", async t => {

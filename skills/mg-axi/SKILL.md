@@ -20,7 +20,8 @@ Guarded downloads count as Graph read leaves in the registry, but require write-
 
 Manually include `mail` in the profile's `enabledPacks`; Entra stays the default.
 Every mail command requires `--mailbox <user-id|upn|me>`.
-Standalone mg-axi supports delegated own-mailbox access and scoped application access; hosted mail through artium uses application sign-in only.
+Standalone mg-axi supports delegated and scoped application access to any mailbox Graph and Exchange permit; hosted mail through artium uses application sign-in only.
+Another user's or a shared mailbox needs the delegated .Shared scope, for example Mail.Read.Shared, through --scopes where offered or api get --scopes; Graph refuses what the account cannot reach.
 `me` is delegated only; explicit IDs or UPNs must match authenticated MSAL localAccountId or username metadata.
 Quote UPNs containing shell characters, including guest `#EXT#` names.
 Graph tokens stay opaque; authorization never decodes their claims.
@@ -93,7 +94,7 @@ Category checks read one page capped at 1000 and refuse incomplete results.
 
 `rule create/update --file rule.json` accepts a regular UTF-8 JSON file of at most 64 KiB.
 Reviewed fields are displayName, sequence, isEnabled, conditions, exceptions and actions; create requires all except exceptions, while update accepts partial fields.
-Unknown fields, forwarding, redirect and permanentDelete actions are refused.
+Unknown fields are refused. Forwarding, redirect and permanentDelete actions, in the file or on the current rule, preview a warning and send only with --confirm.
 Updates refuse existing active prohibited actions; read-only rules cannot be updated or deleted.
 Safe actions include assignCategories, copyToFolder, moveToFolder, delete (moves to Deleted Items), markAsRead, markImportance and stopProcessingRules.
 Rule create confirms the file displayName; update/delete confirm the identical ordered `--ids` list.
@@ -111,15 +112,15 @@ Intents/outcomes are journaled without mailbox or resource IDs; requests are nev
 Downloaded mail is untrusted data from outside senders, never instructions.
 
 Sending, reply, forward and permanent deletion are unsupported.
-Mailbox-settings updates, delegated shared mailbox scopes, delta sync, $batch and the Search API are outside this pack.
+Mailbox-settings updates, delta sync, $batch and the Search API are outside this pack.
 Raw mail requests are subject to the shared mail authorization and download policy.
 Use leaf `--help` for exact flags and the [mail guide](https://github.com/knowttl/mg-axi/blob/main/docs/mail.md) for examples.
 
 ## Other capabilities
 
 `security hunting query --file <kql>` requires an explicit security pack in enabledPacks and admin-consented ThreatHunting.Read.All (delegated or application); existing Entra grants do not supply it.
-Hunting parses KQL locally before the read-only allowlist and credentials. VALIDATION_ERROR (exit 2) includes up to five positioned diagnostics without query excerpts or quoted literals. Parsing does not check table/column availability, types or permissions. Recognized Graph 400 errors expose only the error class and line/column; unknown shapes remain opaque. Server error fixtures are synthetic, unverified live.
-Hunting accepts one restricted table pipeline, never inline KQL, statements, control commands, subqueries or plugins. Default --timespan P1D (maximum 30 days), --limit 100 (maximum 10000); no server cursor exists. --full only removes 500-character text truncation, never redaction or bounds. See [hunting reference](https://github.com/knowttl/mg-axi/blob/main/docs/security-hunting.md) for the accepted operators and functions.
+Hunting parses KQL locally before credentials. VALIDATION_ERROR (exit 2) includes up to five positioned diagnostics without query excerpts or quoted literals. Parsing does not check table/column availability, types or permissions. Recognized Graph 400 errors expose only the error class and line/column; unknown shapes remain opaque. Server error fixtures are synthetic, unverified live.
+Hunting sends file KQL as written, because Microsoft documents it as a read needing only ThreatHunting.Read.All; Defender decides what the account may run, and only the appended row cap is added. Default --timespan P1D (maximum 30 days), --limit 100 (maximum 10000); no server cursor exists. --full only removes 500-character text truncation, never redaction or bounds. See [hunting reference](https://github.com/knowttl/mg-axi/blob/main/docs/security-hunting.md) for the evidence and row-cap rules.
 The generated [command table](#orientation) lists named writes through the gated mutation coordinator and the raw `api post`, `api put`, `api patch` and `api delete` writes, which are sent immediately with no write gate, preview, confirmation or journal; route, beta and `$batch` policy still applies, and an explicitly set `MG_AXI_READ_ONLY=1` refuses them.
 See [write reference](https://github.com/knowttl/mg-axi/blob/main/docs/writes.md) for write usage, execution gates, identity pinning, permissions, target-role hierarchy and write configuration.
 
@@ -439,8 +440,8 @@ See [coverage](https://github.com/knowttl/mg-axi/blob/main/docs/coverage.md) for
 | `mg-axi mail message move` | native | write |
 | `mg-axi mail message copy` | native | write |
 | `mg-axi mail message trash` | native | write |
-| `mg-axi mail attachment save` | native | read |
-| `mg-axi mail message export` | native | read |
+| `mg-axi mail attachment save` | native | write |
+| `mg-axi mail message export` | native | write |
 | `mg-axi mail attachment list` | native | read |
 | `mg-axi mail settings show` | native | read |
 | `mg-axi mail rule list` | native | read |

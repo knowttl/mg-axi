@@ -20,15 +20,26 @@ const strings = (value: unknown): boolean => Array.isArray(value) && value.lengt
 const integer = (value: unknown): boolean => Number.isInteger(value) && Number(value) >= 0 && Number(value) <= 2147483647;
 const enumeration = (...values: string[]) => (value: unknown): boolean => values.includes(String(value)) && typeof value === "string";
 const boolean = (value: unknown): boolean => typeof value === "boolean";
-const forbidden = ["forwardTo", "forwardAsAttachmentTo", "redirectTo", "permanentDelete"];
-const actions: Record<string, (value: unknown) => boolean> = {
-  assignCategories: strings, copyToFolder: text, moveToFolder: text, delete: boolean,
-  markAsRead: boolean, markImportance: enumeration("low", "normal", "high"), stopProcessingRules: boolean,
-};
 const recipients = (value: unknown): boolean => Array.isArray(value) && value.length <= 100 && value.every(row =>
   object(row) && Object.keys(row).every(key => key === "emailAddress") && object(row.emailAddress)
   && Object.keys(row.emailAddress).every(key => key === "name" || key === "address")
   && text(row.emailAddress.address) && (row.emailAddress.name === undefined || text(row.emailAddress.name)));
+const HIGH_RISK_ACTIONS = ["forwardTo", "forwardAsAttachmentTo", "redirectTo", "permanentDelete"];
+const actions: Record<string, (value: unknown) => boolean> = {
+  assignCategories: strings, copyToFolder: text, moveToFolder: text, delete: boolean,
+  markAsRead: boolean, markImportance: enumeration("low", "normal", "high"), stopProcessingRules: boolean,
+  forwardTo: recipients, forwardAsAttachmentTo: recipients, redirectTo: recipients, permanentDelete: boolean,
+};
+function highRiskActions(value: unknown): string[] {
+  if (!object(value)) return [];
+  return HIGH_RISK_ACTIONS.filter(key => {
+    const item = value[key];
+    return item !== undefined && item !== null && item !== false && (!Array.isArray(item) || item.length > 0);
+  });
+}
+function highRiskWarning(where: string, keys: readonly string[]): string {
+  return `${where} ${keys.join(", ")}: forwarding and redirect send mail outside this mailbox and permanentDelete removes mail with no recovery. Check every recipient before confirming`;
+}
 const predicates: Record<string, (value: unknown) => boolean> = {
   ...Object.fromEntries("bodyContains bodyOrSubjectContains categories headerContains recipientContains senderContains subjectContains".split(" ").map(key => [key, strings])),
   ...Object.fromEntries("hasAttachments isApprovalRequest isAutomaticForward isAutomaticReply isEncrypted isMeetingRequest isMeetingResponse isNonDeliveryReport isPermissionControlled isReadReceipt isSigned isVoicemail notSentToMe sentCcMe sentOnlyToMe sentToMe sentToOrCcMe".split(" ").map(key => [key, boolean])),
@@ -60,7 +71,7 @@ async function readRuleFile(path: string, creating: boolean, help: string): Prom
     actions: (item: unknown) => validateFields(item, actions) && Object.keys(item as ObjectValue).length > 0 };
   if (!validateFields(value, fields) || !object(value) || Object.keys(value).length === 0
     || (creating && ["displayName", "sequence", "isEnabled", "conditions", "actions"].some(key => value[key] === undefined))) {
-    throw new AxiError("Rule file contains missing, unknown or invalid fields; forwarding, redirect and permanentDelete actions are forbidden", "VALIDATION_ERROR", [help]);
+    throw new AxiError("Rule file contains missing, unknown or invalid fields", "VALIDATION_ERROR", [help]);
   }
   if (value.displayName !== undefined && (String(value.displayName).trim() !== value.displayName || !String(value.displayName).trim() || String(value.displayName).includes(","))) {
     throw new AxiError("Rule displayName must be nonempty, trimmed text without commas", "VALIDATION_ERROR", [help]);
@@ -83,6 +94,10 @@ export async function writeMailRules(args: {
   const root = mailbox === "me" ? "/me" : "/users/{user-id}";
   const params: Record<string, string> = mailbox === "me" ? {} : { "user-id": mailbox };
   const scopes = profile.mode === "delegated" ? [MAIL_SETTINGS_SCOPE] : undefined;
+  const warnings: string[] = [];
+  const previewRisk = new Map<string, string[]>();
+  const payloadRisk = highRiskActions(payload?.actions);
+  if (payloadRisk.length) warnings.push(highRiskWarning("The rule file sets", payloadRisk));
   const definition = (id: string): MutationDefinition => ({ operation: command.replaceAll(" ", "."), method: creating ? "POST" : deleting ? "DELETE" : "PATCH", version: "v1.0", effect: "disruptive", target: id,
     path: `/v1.0${mailbox === "me" ? "/me" : `/users/${encodeGraphPathSegment(mailbox)}`}/mailFolders/inbox/messageRules${creating ? "" : `/${encodeGraphPathSegment(id)}`}` });
   const result = await runMailWrites({ ids, coordinator, definition, includeNewId: creating, prepare: async id => ({ payload, options: {
@@ -98,13 +113,14 @@ export async function writeMailRules(args: {
         query: { $select: "id,isReadOnly,actions" } });
       if (!object(row) || row.id !== id || typeof row.isReadOnly !== "boolean" || !object(row.actions)) throw new AxiError("Graph returned malformed rule metadata", "GRAPH_ERROR");
       if (row.isReadOnly) throw new AxiError("Read-only rules cannot be changed", "POLICY_DENIED");
-      const currentActions = row.actions;
-      if (!deleting && forbidden.some(key => {
-        const value = currentActions[key];
-        return value !== undefined && value !== false && (!Array.isArray(value) || value.length > 0);
-      })) {
-        throw new AxiError("Rules with forwarding, redirect or permanent-delete actions cannot be updated; inspect or delete the rule instead", "POLICY_DENIED");
+      const currentRisk = highRiskActions(row.actions);
+      const seen = previewRisk.get(id);
+      if (seen === undefined) previewRisk.set(id, currentRisk);
+      else if (currentRisk.some(key => !seen.includes(key))) {
+        throw new AxiError(`Rule ${id} gained ${currentRisk.filter(key => !seen.includes(key)).join(", ")} after the preview read; nothing was sent`, "POLICY_DENIED", ["Preview again without --execute and check the warnings"]);
       }
+      const warning = highRiskWarning(`Rule ${id} currently has`, currentRisk);
+      if (currentRisk.length && !warnings.includes(warning)) warnings.push(warning);
       return { id: row.id, isReadOnly: row.isReadOnly };
     },
   } }) });
@@ -113,7 +129,7 @@ export async function writeMailRules(args: {
     for (const [key, value] of Object.entries(row)) if (typeof value === "string") row[key] = output.text(String(redactGraphValue(value)));
     if (object(row.preview)) for (const [key, value] of Object.entries(row.preview)) if (typeof value === "string") row.preview[key] = output.text(String(redactGraphValue(value)));
   }
-  return { ...result, help: [...output.help(), "Rule writes require delegated MailboxSettings.Read for safety reads and MailboxSettings.ReadWrite for writes; application mode requires scoped Exchange Application MailboxSettings.ReadWrite, with no MailboxSettings.* application grant in Entra",
+  return { ...result, ...(warnings.length ? { warnings: warnings.map(line => output.text(String(redactGraphValue(line)))) } : {}), help: [...output.help(), "Rule writes require delegated MailboxSettings.Read for safety reads and MailboxSettings.ReadWrite for writes; application mode requires scoped Exchange Application MailboxSettings.ReadWrite, with no MailboxSettings.* application grant in Entra",
     ...(flags.execute === true ? [] : ["Repeat with --execute and --confirm repeating the file displayName or every --ids target in identical order"]),
   ] };
 }

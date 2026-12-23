@@ -303,8 +303,8 @@ Generated from the executable catalogue; do not edit by hand.
 | `mg-axi mail message move` | native | write |
 | `mg-axi mail message copy` | native | write |
 | `mg-axi mail message trash` | native | write |
-| `mg-axi mail attachment save` | native | read |
-| `mg-axi mail message export` | native | read |
+| `mg-axi mail attachment save` | native | write |
+| `mg-axi mail message export` | native | write |
 | `mg-axi mail attachment list` | native | read |
 | `mg-axi mail settings show` | native | read |
 | `mg-axi mail rule list` | native | read |

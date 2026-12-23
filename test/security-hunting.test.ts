@@ -57,8 +57,7 @@ for (const profile of ["soc", "batch"] as const) test(`hunting runs the bounded 
   assert.equal(request!.headers["Content-Type"], "application/json; charset=utf-8");
   const body = JSON.parse(outputText(request!.body));
   assert.equal(body.Timespan, "P1D");
-  assert.match(body.Query, /\n\| take 101$/);
-  assert.ok(!body.Query.includes("//"));
+  assert.equal(body.Query, `${query}\n| take 101`);
   assert.deepEqual(f.credentials[0]!.args[1], profile === "soc" ? [HUNTING_SCOPE] : undefined);
   assert.equal(f.requests.length, 1);
   assert.ok(!JSON.stringify(result).includes("synthetic-hunting-token"));
@@ -72,7 +71,7 @@ test("hunting reports overflow without a cursor and bounds full output", async t
   assert.equal(record(result).returned, 1);
   assert.equal(record(result).cursor, undefined);
   assert.match(strings(record(result).help).join(" "), /no server cursor/);
-  assert.deepEqual(JSON.parse(outputText(f.requests[0]!.body)), { Query: `${query.split("//")[0]} \n| take 2`, Timespan: "PT6H" });
+  assert.deepEqual(JSON.parse(outputText(f.requests[0]!.body)), { Query: `${query}\n| take 2`, Timespan: "PT6H" });
 });
 
 test("hunting recursively truncates after redaction and full retains redaction", async t => {
@@ -120,31 +119,19 @@ test("malformed parentheses report syntax rather than an unsupported stage", asy
   assert.equal(f.requests.length, 0);
 });
 
-test("hunting policy errors locate the operator and list allowed operators", async t => {
-  const f = fixture(t, { kql: "EmailEvents\n// comment\n| join (DeviceEvents) on DeviceId" });
-  await assert.rejects(f.run(), error => {
-    assert.match(outputText(record(error).message), /read-only allowlist: where, project/);
-    assert.deepEqual(records(record(error).diagnostics)[0], {
-      line: 3, column: 3, code: "READ_ONLY_ALLOWLIST", token: "join",
-      message: "Operator is not in the read-only allowlist: where, project, project-away, project-rename, project-reorder, extend, summarize, distinct, count, take, limit, top, sort, order",
-    });
-    return true;
-  });
-  assert.equal(f.credentials.length, 0);
-  assert.equal(f.requests.length, 0);
+test("hunting sends a query beyond the old allowlist as written and passes Defender's 403 on", async t => {
+  const kql = "let recent = EmailEvents | where Timestamp > ago(1d);\nrecent\n| join kind=inner (EmailUrlInfo) on NetworkMessageId\n| evaluate bag_unpack(Extra);";
+  const f = fixture(t, { kql, status: 403, body: { error: { code: "Forbidden", message: "Insufficient privileges" } } });
+  await assert.rejects(f.run(), error => record(error).code === "GRAPH_ERROR" && /403/.test(outputText(record(error).message)));
+  assert.equal(f.requests.length, 1);
+  assert.equal(JSON.parse(outputText(f.requests[0]!.body)).Query, `${kql.slice(0, -1)}\n| take 101`);
 });
 
-test("hunting CLI emits capped TOON diagnostics with usage exit and no query literals", t => {
-  const f = fixture(t, { kql: 'EmailEvents | wher Subject == "private-literal" | wher x | wher y | wher z' });
-  const result = spawnSync(process.execPath, ["dist/bin/mg-axi.js", "security", "hunting", "query", "--config", f.config, "--profile", "soc", "--file", f.file], { encoding: "utf8" });
-  assert.equal(result.status, 2);
-  assert.equal(result.stderr, "");
-  const output = record(decode(result.stdout));
-  assert.equal(output.code, "VALIDATION_ERROR");
-  assert.equal(records(output.diagnostics).length, 5);
-  assert.match(strings(output.help).join(" "), /Showing 5 of/);
-  assert.ok(!result.stdout.includes("private-literal"));
-  assert.ok(!result.stdout.includes("EmailEvents |"));
+test("hunting refuses a query that cannot take the row cap before credentials", async t => {
+  const f = fixture(t, { kql: "EmailEvents | take 5; // trailing" });
+  await assert.rejects(f.run(), error => record(error).code === "VALIDATION_ERROR" && /row cap/.test(outputText(record(error).message)));
+  assert.equal(f.credentials.length, 0);
+  assert.equal(f.requests.length, 0);
 });
 
 for (const kind of ["Semantic", "Syntax"] as const) test(`hunting exposes only ${kind} class and position from a synthetic 400`, async t => {
@@ -165,15 +152,11 @@ for (const message of ["unrecognized body", "Semantic error: 'line 2, column 17'
 });
 
 for (const kql of [
-  ".show tables", ".delete table EmailEvents records", "EmailEvents; DeviceEvents", "let x = EmailEvents; x",
-  "set query_results_cache_max_age = time(1h); EmailEvents", "EmailEvents | evaluate http_request('https://example.test')",
-  "externaldata(x:string)['https://example.test']", "EmailEvents | invoke storedFunction()", "storedFunction",
-  "EmailEvents | where customFunction(Subject)", "EmailEvents | where foo.tostring(Subject)",
-  "EmailEvents | join (DeviceEvents) on DeviceId", "EmailEvents | where (DeviceEvents | count)",
+  ".delete table EmailEvents records",
   "EmailEvents | where Timestamp > ago(1d", "EmailEvents |", "EmailEvents | where", "EmailEvents /* hidden */",
   "EmailEvents | where true /* hidden */", "EmailEvents | where customFunction/* hidden */(Subject)",
   "EmailEvents | where Subject == 'unterminated", "", "EmailEvents\n.drop table EmailEvents",
-] as const) test(`hunting refuses unsupported query before credentials: ${JSON.stringify(kql)}`, async t => {
+] as const) test(`hunting refuses a query that fails local syntax checks before credentials: ${JSON.stringify(kql)}`, async t => {
   const f = fixture(t, { kql });
   await assert.rejects(f.run(), { code: "VALIDATION_ERROR" });
   assert.equal(f.credentials.length, 0);
@@ -182,10 +165,15 @@ for (const kql of [
 
 for (const kql of [
   "EmailEvents", "// comment\nUrlClickEvents | count",
+  ".show tables", "EmailEvents; DeviceEvents", "let x = EmailEvents; x",
+  "set query_results_cache_max_age = time(1h); EmailEvents", "EmailEvents | evaluate http_request('https://example.test')",
+  "externaldata(x:string)['https://example.test']", "EmailEvents | invoke storedFunction()", "storedFunction",
+  "EmailEvents | where customFunction(Subject)", "EmailEvents | where foo.tostring(Subject)",
+  "EmailEvents | join (DeviceEvents) on DeviceId", "EmailEvents | where (DeviceEvents | count)",
   'EmailEvents | where Subject contains "; .drop table foo | evaluate x()" | take 5',
   'DeviceProcessEvents | where FileName =~ "powershell.exe" | project Timestamp, FileName | order by Timestamp desc',
   'EmailEvents | where Subject in ("a", "b") | summarize Total=count() by bin(Timestamp, 1h)',
-] as const) test(`hunting accepts a read-only pipeline: ${JSON.stringify(kql)}`, async t => {
+] as const) test(`hunting sends syntactically valid KQL as written: ${JSON.stringify(kql)}`, async t => {
   const f = fixture(t, { kql });
   await f.run();
   assert.equal(f.requests.length, 1);
@@ -236,7 +224,7 @@ test("session cannot bypass hunting validation or send arbitrary POST bodies", a
   const f = fixture(t);
   const session = new GraphSession(f.overrides);
   await assert.rejects(session.execute({ profile: f.profiles.resolve("soc").profile, operation: resolveSessionOperation("v1.0", "POST", outputText(HUNTING_OPERATION.split(":POST:")[1])),
-    hunting: { query: ".show tables", timespan: "P1D", limit: 100 }, scopes: [HUNTING_SCOPE] }), { code: "VALIDATION_ERROR" });
+    hunting: { query: "EmailEvents | where", timespan: "P1D", limit: 100 }, scopes: [HUNTING_SCOPE] }), { code: "VALIDATION_ERROR" });
   assert.equal(f.credentials.length, 0);
   assert.equal(f.requests.length, 0);
   assert.match(skillCommandTable(), /mg-axi security hunting query` \| native \| read/);

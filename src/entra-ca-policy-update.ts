@@ -51,7 +51,7 @@ export type CaPolicyUpdateFlags = Record<string, string | boolean>;
 
 export type LockoutAssessment =
   | { available: false; reason: string }
-  | { available: true; level: "none" | "elevated" | "refused"; findings: string[] };
+  | { available: true; level: "none" | "elevated" | "critical"; findings: string[] };
 
 function canonicalize(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalize);
@@ -247,8 +247,8 @@ export function analyzeLockout(current: PolicyRecord, payload: Partial<Record<Ca
     && coversAdminClients && coversAdminApps && !narrowedConditions) {
     return {
       available: true,
-      level: "refused",
-      findings: ["enabled all-users block policy covers browser and modern clients on all cloud apps or admin portals; no verified exclusion protects admins and break-glass access, so full lockout is refused"],
+      level: "critical",
+      findings: ["critical lockout risk: enabled all-users block policy covers browser and modern clients on all cloud apps or admin portals, and no verified exclusion protects admins and break-glass access, so this update can lock every account out of the tenant"],
     };
   }
   return {
@@ -291,13 +291,13 @@ function assertLockoutGates(
       ["Read back the policy and retry only when its conditions, user scope and grant controls are verifiable"],
     );
   }
-  if (assessment.level === "refused") {
+  if (assessment.level === "critical" && !acknowledged) {
     throw new AxiError(
-      `Refusing policy update: ${assessment.findings.join("; ")}`,
-      "OPERATION_BLOCKED",
+      `Policy update needs --acknowledge-lockout-risk: ${assessment.findings.join("; ")}`,
+      "LOCKOUT_ACK_REQUIRED",
       [
-        "Narrow user, client or application conditions, or replace the block control before retrying",
-        "This refusal cannot be overridden with an acknowledgement flag",
+        "Confirm a working break-glass account is excluded, or narrow user, client or application conditions, before acknowledging",
+        "Re-run with --acknowledge-lockout-risk only after that check",
       ],
     );
   }
@@ -377,9 +377,11 @@ export async function updateCaPolicy(args: {
     concurrency: CONCURRENCY_NOTE,
   };
   if (!execute) {
-    const elevated = assessment.available && assessment.level === "elevated";
+    const critical = assessment.available && assessment.level === "critical";
+    const elevated = critical || (assessment.available && assessment.level === "elevated");
     return {
       preview,
+      ...(critical && !noop && touchesEnforcement(payload) ? { warnings: assessment.findings } : {}),
       help: [
         ...(noop
           ? ["Already in the desired state; no update is needed"]
@@ -387,7 +389,7 @@ export async function updateCaPolicy(args: {
         ...(!noop
           ? ["Policy updates are disruptive: the --execute run needs the typed --confirm value shown above"]
           : []),
-        ...(elevated && !noop ? ["Unverified admin and break-glass coverage needs --acknowledge-lockout-risk on the --execute run"] : []),
+        ...(elevated && !noop ? [`${critical ? "Critical lockout risk" : "Unverified admin and break-glass coverage"} needs --acknowledge-lockout-risk on the --execute run`] : []),
         showHint(policyId, profileName),
       ],
     };
@@ -396,7 +398,14 @@ export async function updateCaPolicy(args: {
   assertLockoutGates(payload, assessment, acknowledged);
   const readState = async (): Promise<PolicyRecord> => {
     const fresh = await readPolicy(session, profile, readOperation, policyId);
-    assertLockoutGates(payload, analyzeLockout(fresh, payload), acknowledged);
+    const freshAssessment = analyzeLockout(fresh, payload);
+    assertLockoutGates(payload, freshAssessment, acknowledged);
+    if (touchesEnforcement(payload) && freshAssessment.available && freshAssessment.level === "critical"
+      && !(assessment.available && assessment.level === "critical")) {
+      throw new AxiError("Refusing policy update: lockout risk rose to critical after the first read; nothing was sent", "OPERATION_BLOCKED", [
+        `Preview again with ${showHint(policyId, profileName)} and check the warnings before acknowledging`,
+      ]);
+    }
     return fresh;
   };
   const result = await coordinator.execute(definition, {

@@ -92,10 +92,11 @@ for (const symlink of [false, true]) test(`existing ${symlink ? "symlink" : "fil
   assert.equal(readFileSync(f.out, "utf8"), "keep");
 });
 
-test("delegated foreign mailbox is refused before network", async t => {
-  const f = fixture(t);
+test("delegated download from another mailbox goes to Graph and its 403 is passed on", async t => {
+  const f = fixture(t, false, { transport: () => ({ ...response(Buffer.from('{"error":{"code":"ErrorAccessDenied"}}')), status: 403 }) });
   await assert.rejects(f.run(f.execute, "soc", "other@contoso.example"));
-  assert.equal(f.calls.length, 0); assert.equal(existsSync(f.out), false);
+  assert.ok(f.calls.length >= 1); assert.equal(existsSync(f.out), false);
+  assert.ok(f.calls[0]!.url.includes("/users/other%40contoso.example/"));
 });
 
 test("forced read-only refuses downloads before credentials", async t => {

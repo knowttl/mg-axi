@@ -108,15 +108,20 @@ for (const action of ["create", "update", "delete"]) {
     assert.ok(!JSON.stringify(result).includes("private-echo"));
     if (action !== "create") assert.equal(records(result.results)[1]!.status, "not-attempted");
   });
-  test(`rule ${action} restricts mailbox identity`, async t => {
+  test(`rule ${action} refuses me for application profiles`, async t => {
     const f = fixture(t, action);
     await assert.rejects(f.run([], "batch", "me"), { code: "POLICY_DENIED" });
-    const result = record(await f.run([], "soc", "other@contoso.example"));
-    assert.equal(records(result.results)[0]!.code, "POLICY_DENIED");
     assert.equal(f.reads.length, 0); assert.equal(f.writes.length, 0);
   });
+  test(`rule ${action} sends another mailbox to Graph and passes its 403 on`, async t => {
+    const f = fixture(t, action, { write: () => ({ status: 403, headers: {}, body: '{"error":{"code":"ErrorAccessDenied","message":"Access is denied."}}' }) });
+    const result = record(await f.run(["--execute", "--confirm", f.confirm], "soc", "other@contoso.example"));
+    assert.equal(records(result.results)[0]!.status, "failed");
+    assert.equal(f.writes.length, 1);
+    assert.ok(f.writes[0]!.url.includes("/users/other%40contoso.example/"));
+  });
 }
-for (const payload of [[], {}, { id: "bad" }, { sequence: -1 }, { isEnabled: "true" }, { conditions: { unknown: true } }, { conditions: { withinSizeRange: { minimumSize: 10, maximumSize: 1 } } }, { conditions: { fromAddresses: [{ emailAddress: { address: "x", secret: "bad" } }] } }, { actions: { markAsRead: "true" } }, ...["forwardTo", "forwardAsAttachmentTo", "redirectTo", "permanentDelete"].map(key => ({ actions: { [key]: false } }))]) {
+for (const payload of [[], {}, { id: "bad" }, { sequence: -1 }, { isEnabled: "true" }, { conditions: { unknown: true } }, { conditions: { withinSizeRange: { minimumSize: 10, maximumSize: 1 } } }, { conditions: { fromAddresses: [{ emailAddress: { address: "x", secret: "bad" } }] } }, { actions: { markAsRead: "true" } }, { actions: { forwardTo: "external@contoso.example" } }, { actions: { permanentDelete: "true" } }]) {
   test(`rule file rejects invalid shape ${JSON.stringify(payload)}`, async t => {
     const f = fixture(t, "update", { payload });
     await assert.rejects(f.run(), { code: "VALIDATION_ERROR" });
@@ -143,13 +148,38 @@ for (const action of ["update", "delete"]) {
     await assert.rejects(f.run([], "soc", "me", ids), { code: "VALIDATION_ERROR" }); assert.equal(f.credentials.length, 0);
   });
 }
-for (const actions of [{ forwardTo: [{ emailAddress: { address: "external@contoso.example" } }] }, { permanentDelete: true }]) test("update refuses unsafe actions added before the fresh read", async t => {
+for (const actions of [{ forwardTo: [{ emailAddress: { address: "external@contoso.example" } }] }, { permanentDelete: true }]) test("update refuses high-risk actions added after the preview read", async t => {
   const f = fixture(t, "update", { read: (id, count) => response({ id, isReadOnly: false, actions: count === 1 ? {} : actions }) });
   const result = record(await f.run(["--execute", "--confirm", f.confirm]));
   assert.equal(records(result.results)[0]!.code, "POLICY_DENIED"); assert.equal(f.writes.length, 0);
   assert.equal(f.journal().at(-1)!.outcome, "NOT_SENT");
 });
-test("delete can remove a rule containing prohibited actions", async t => {
+for (const [key, value] of [["forwardTo", [{ emailAddress: { address: "external@contoso.example" } }]], ["forwardAsAttachmentTo", [{ emailAddress: { address: "external@contoso.example" } }]], ["redirectTo", [{ emailAddress: { address: "external@contoso.example" } }]], ["permanentDelete", true]] as const) {
+  test(`create with ${key} previews a warning and sends after confirmation`, async t => {
+    const payload = { ...rule, actions: { [key]: value } };
+    const f = fixture(t, "create", { payload });
+    const preview = record(await f.run());
+    assert.ok((preview.warnings as string[]).some(line => line.includes(key) && /no recovery|outside this mailbox/.test(line)));
+    assert.equal(f.writes.length, 0);
+    const result = record(await f.run(["--execute", "--confirm", f.confirm]));
+    assert.equal(records(result.results)[0]!.status, "success");
+    assert.deepEqual(JSON.parse(f.writes[0]!.body!), payload);
+  });
+}
+test("update of a rule that already forwards warns and sends after confirmation", async t => {
+  const f = fixture(t, "update", { read: id => response({ id, isReadOnly: false, actions: { forwardTo: [{ emailAddress: { address: "external@contoso.example" } }] } }) });
+  const preview = record(await f.run());
+  assert.ok((preview.warnings as string[]).some(line => line.includes("currently has forwardTo")));
+  const result = record(await f.run(["--execute", "--confirm", f.confirm]));
+  assert.ok(records(result.results).every(row => row.status === "success")); assert.equal(f.writes.length, 2);
+});
+test("Graph refusal of a forwarding rule is passed on", async t => {
+  const f = fixture(t, "create", { payload: { ...rule, actions: { forwardTo: [{ emailAddress: { address: "external@contoso.example" } }] } },
+    write: () => ({ status: 403, headers: {}, body: '{"error":{"code":"ErrorAccessDenied","message":"Access is denied."}}' }) });
+  const result = record(await f.run(["--execute", "--confirm", f.confirm]));
+  assert.equal(records(result.results)[0]!.status, "failed"); assert.equal(f.writes.length, 1);
+});
+test("delete can remove a rule containing high-risk actions", async t => {
   const f = fixture(t, "delete", { read: id => response({ id, isReadOnly: false, actions: { permanentDelete: true } }) });
   assert.ok(records(record(await f.run(["--execute", "--confirm", f.confirm])).results).every(row => row.status === "success"));
 });

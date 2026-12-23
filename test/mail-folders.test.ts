@@ -127,16 +127,24 @@ test("mail pack stays opt-in and Entra remains the profile default", async t => 
   assert.equal(f.requests.length, 0);
 });
 
-for (const bad of ["me", "other@contoso.example", "../messages"]) test(`application me and invalid or other delegated mailbox refusal: ${bad}`, async t => {
+for (const bad of ["me", "../messages"]) test(`application me and invalid mailbox refusal: ${bad}`, async t => {
   const f = fixture(t);
   await assert.rejects(executeArgv(["mail", "folder", "list", "--mailbox", bad, "--config", f.config, "--profile", bad === "me" ? "batch" : "soc"], f.overrides));
   assert.equal(f.requests.length, 0);
 });
 
-for (const delegatedIdentity of [{}, { localAccountId: "other-id", username: "other@contoso.example" }]) test(`missing or mismatched authenticated mailbox metadata is refused: ${JSON.stringify(delegatedIdentity)}`, async t => {
+test("delegated reads of another mailbox go to Graph with the requested shared scope and its 403 is passed on", async t => {
+  const f = fixture(t, { response: () => ({ status: 403, headers: {}, body: JSON.stringify({ error: { code: "ErrorAccessDenied", message: "Access is denied." } }) }) });
+  await assert.rejects(executeArgv(["mail", "folder", "list", "--mailbox", "other@contoso.example", "--scopes", "https://graph.microsoft.com/Mail.ReadBasic.Shared", "--config", f.config, "--profile", "soc"], f.overrides),
+    error => record(error).code === "GRAPH_ERROR" && /403/.test(text(record(error).message)));
+  assert.equal(f.requests.length, 1);
+  assert.ok(f.requests[0]!.url.startsWith("https://graph.microsoft.com/v1.0/users/other%40contoso.example/mailFolders"));
+});
+
+for (const delegatedIdentity of [{}, { localAccountId: "other-id", username: "other@contoso.example" }]) test(`authenticated account metadata does not limit the mailbox: ${JSON.stringify(delegatedIdentity)}`, async t => {
   const f = fixture(t, { delegatedIdentity });
-  await assert.rejects(f.run(), { code: "POLICY_DENIED" });
-  assert.equal(f.requests.length, 0);
+  await f.run();
+  assert.equal(f.requests.length, 1);
 });
 
 test("application mail credentials stay opaque and are never printed", async t => {

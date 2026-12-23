@@ -424,7 +424,7 @@ for (const [name, scope] of [
     locations: { includeLocations: ["All"], excludeLocations: [] },
     applications: { includeApplications: ["All"], excludeApplications: ["33333333-3333-4333-8333-333333333333"] },
   }],
-] as const) test(`full lockout refusal for ${name} cannot be acknowledged`, async () => {
+] as const) test(`critical lockout for ${name} warns, needs acknowledgement, then goes to Graph`, async () => {
   const state = setupProfiles();
   try {
     enableWrites(state.dir);
@@ -435,13 +435,17 @@ for (const [name, scope] of [
     });
     const f = fixture({ reads: [policy] });
     const preview = await executeArgv(updateArgs(["--state", "enabled"]), f.overrides);
-    assert.equal(record(record(record(preview).preview).lockout).level, "refused");
+    assert.equal(record(record(record(preview).preview).lockout).level, "critical");
+    assert.ok(strings(record(preview).warnings).some(line => /critical lockout risk/.test(line)));
     await assert.rejects(
-      executeArgv(updateArgs(["--state", "enabled", "--execute", "--confirm", policyId, "--acknowledge-lockout-risk"]), f.overrides),
-      { code: "OPERATION_BLOCKED" },
+      executeArgv(updateArgs(["--state", "enabled", "--execute", "--confirm", policyId]), f.overrides),
+      { code: "LOCKOUT_ACK_REQUIRED" },
     );
     assert.equal(f.mutRequests.length, 0);
     assert.ok(!existsSync(f.journalPath));
+    const sent = fixture({ reads: [policy] });
+    await executeArgv(updateArgs(["--state", "enabled", "--execute", "--confirm", policyId, "--acknowledge-lockout-risk"]), sent.overrides);
+    assert.equal(sent.mutRequests.length, 1);
   } finally { teardown(state); }
 });
 
@@ -478,7 +482,7 @@ for (const [name, scope] of [
   } finally { teardown(state); }
 });
 
-for (const readIndex of [1, 2] as const) test(`fresh read ${readIndex} refuses expansion to full lockout`, async () => {
+for (const readIndex of [1, 2] as const) test(`fresh read ${readIndex} refuses a rise to critical lockout even when acknowledged`, async () => {
   const state = setupProfiles();
   try {
     enableWrites(state.dir);
@@ -506,7 +510,7 @@ for (const readIndex of [1, 2] as const) test(`fresh read ${readIndex} refuses e
   } finally { teardown(state); }
 });
 
-test("lockout refusal: enabling block for all users without exclusions is refused", async () => {
+test("critical lockout: enabling block for all users without exclusions needs acknowledgement and Graph's refusal is passed on", async () => {
   const state = setupProfiles();
   try {
     enableWrites(state.dir);
@@ -517,21 +521,24 @@ test("lockout refusal: enabling block for all users without exclusions is refuse
     );
     assert.deepEqual(record(record(preview).preview).lockout, {
       available: true,
-      level: "refused",
-      findings: ["enabled all-users block policy covers browser and modern clients on all cloud apps or admin portals; no verified exclusion protects admins and break-glass access, so full lockout is refused"],
+      level: "critical",
+      findings: ["critical lockout risk: enabled all-users block policy covers browser and modern clients on all cloud apps or admin portals, and no verified exclusion protects admins and break-glass access, so this update can lock every account out of the tenant"],
     });
     assert.equal(record(record(preview).preview).noop, false);
+    const grant = ["--grant-controls", JSON.stringify({ operator: "OR", builtInControls: ["block", "mfa"] })];
     const f = fixture({ reads: [blocking] });
-    const error = await executeArgv(updateArgs([
-      "--grant-controls", JSON.stringify({ operator: "OR", builtInControls: ["block", "mfa"] }),
-      "--execute", "--confirm", policyId,
-    ]), f.overrides)
-      .then(() => assert.fail("lockout must refuse"), caught => caught);
-    assert.equal(error.code, "OPERATION_BLOCKED");
-    assert.match(error.message, /full lockout is refused/i);
-    assert.match(error.suggestions.join("\n"), /cannot be overridden/i);
+    const error = await executeArgv(updateArgs([...grant, "--execute", "--confirm", policyId]), f.overrides)
+      .then(() => assert.fail("lockout must need acknowledgement"), caught => caught);
+    assert.equal(error.code, "LOCKOUT_ACK_REQUIRED");
+    assert.match(error.message, /critical lockout risk/i);
     assert.equal(f.mutRequests.length, 0);
-    assert.ok(!existsSync(f.journalPath), "a refused execute reserves no intent");
+    assert.ok(!existsSync(f.journalPath), "an unacknowledged execute reserves no intent");
+    const denied = fixture({ reads: [blocking], mutation: [{ status: 403, body: JSON.stringify({ error: { code: "AccessDenied", message: "denied" } }) }] });
+    const graphError = await executeArgv(updateArgs([...grant, "--execute", "--confirm", policyId, "--acknowledge-lockout-risk"]), denied.overrides)
+      .then(() => assert.fail("Graph 403 must surface"), caught => caught);
+    assert.equal(graphError.code, "GRAPH_ERROR");
+    assert.match(graphError.message, /403/);
+    assert.equal(denied.mutRequests.length, 1);
   } finally { teardown(state); }
 });
 

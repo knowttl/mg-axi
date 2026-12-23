@@ -1,0 +1,1259 @@
+{
+  "generatedBy": "tools/generate-docs.ts",
+  "tool": "mg-axi",
+  "effects": {
+    "read": "Reads Microsoft Graph data only",
+    "write": "Can change Microsoft 365 state, or saves Graph content to a local file",
+    "local": "Makes no Microsoft Graph request"
+  },
+  "commands": [
+    {
+      "command": "home",
+      "effect": "read"
+    },
+    {
+      "command": "profile create",
+      "effect": "local"
+    },
+    {
+      "command": "profile list",
+      "effect": "local"
+    },
+    {
+      "command": "profile show",
+      "effect": "local"
+    },
+    {
+      "command": "auth login",
+      "effect": "local"
+    },
+    {
+      "command": "setup",
+      "effect": "local"
+    },
+    {
+      "command": "setup hooks",
+      "effect": "local"
+    },
+    {
+      "command": "doctor",
+      "effect": "read"
+    },
+    {
+      "command": "entra user list",
+      "effect": "read"
+    },
+    {
+      "command": "entra user show",
+      "effect": "read"
+    },
+    {
+      "command": "entra user update",
+      "effect": "write"
+    },
+    {
+      "command": "entra user revoke-sessions",
+      "effect": "write"
+    },
+    {
+      "command": "entra user authentication-method list",
+      "effect": "read"
+    },
+    {
+      "command": "entra registration list",
+      "effect": "read"
+    },
+    {
+      "command": "entra group list",
+      "effect": "read"
+    },
+    {
+      "command": "entra group show",
+      "effect": "read"
+    },
+    {
+      "command": "entra group member list",
+      "effect": "read"
+    },
+    {
+      "command": "entra group member-of list",
+      "effect": "read"
+    },
+    {
+      "command": "entra group member add",
+      "effect": "write",
+      "note": "Role-assignable groups preview a warning; Graph decides"
+    },
+    {
+      "command": "entra directory-role list",
+      "effect": "read"
+    },
+    {
+      "command": "entra directory-role show",
+      "effect": "read"
+    },
+    {
+      "command": "entra directory-role-template list",
+      "effect": "read"
+    },
+    {
+      "command": "entra directory-role-template show",
+      "effect": "read"
+    },
+    {
+      "command": "entra directory-role member list",
+      "effect": "read"
+    },
+    {
+      "command": "entra directory-role scoped-member list",
+      "effect": "read"
+    },
+    {
+      "command": "entra directory-role scoped-member show",
+      "effect": "read"
+    },
+    {
+      "command": "entra scoped-role-membership list",
+      "effect": "read"
+    },
+    {
+      "command": "entra scoped-role-membership show",
+      "effect": "read"
+    },
+    {
+      "command": "entra role-assignment list",
+      "effect": "read"
+    },
+    {
+      "command": "entra pim eligible list",
+      "effect": "read"
+    },
+    {
+      "command": "entra pim active list",
+      "effect": "read"
+    },
+    {
+      "command": "entra pim group-assignment-schedule list",
+      "effect": "read"
+    },
+    {
+      "command": "entra pim group-assignment-schedule show",
+      "effect": "read"
+    },
+    {
+      "command": "entra pim group-assignment-instance list",
+      "effect": "read"
+    },
+    {
+      "command": "entra pim group-assignment-instance show",
+      "effect": "read"
+    },
+    {
+      "command": "entra pim group-eligibility-schedule list",
+      "effect": "read"
+    },
+    {
+      "command": "entra pim group-eligibility-schedule show",
+      "effect": "read"
+    },
+    {
+      "command": "entra pim group-eligibility-instance list",
+      "effect": "read"
+    },
+    {
+      "command": "entra pim group-eligibility-instance show",
+      "effect": "read"
+    },
+    {
+      "command": "entra pim group-eligibility-request list",
+      "effect": "read"
+    },
+    {
+      "command": "entra pim group-eligibility-request show",
+      "effect": "read"
+    },
+    {
+      "command": "entra device list",
+      "effect": "read"
+    },
+    {
+      "command": "entra device show",
+      "effect": "read"
+    },
+    {
+      "command": "entra device owners",
+      "effect": "read"
+    },
+    {
+      "command": "entra device users",
+      "effect": "read"
+    },
+    {
+      "command": "entra administrative-unit list",
+      "effect": "read"
+    },
+    {
+      "command": "entra administrative-unit show",
+      "effect": "read"
+    },
+    {
+      "command": "entra administrative-unit member list",
+      "effect": "read"
+    },
+    {
+      "command": "entra organization list",
+      "effect": "read"
+    },
+    {
+      "command": "entra organization show",
+      "effect": "read"
+    },
+    {
+      "command": "entra organization branding show",
+      "effect": "read"
+    },
+    {
+      "command": "entra organization branding-localization list",
+      "effect": "read"
+    },
+    {
+      "command": "entra organization branding-localization show",
+      "effect": "read"
+    },
+    {
+      "command": "entra domain list",
+      "effect": "read"
+    },
+    {
+      "command": "entra domain show",
+      "effect": "read"
+    },
+    {
+      "command": "entra domain verification-dns-record list",
+      "effect": "read"
+    },
+    {
+      "command": "entra domain verification-dns-record show",
+      "effect": "read"
+    },
+    {
+      "command": "entra domain service-configuration-record list",
+      "effect": "read"
+    },
+    {
+      "command": "entra domain service-configuration-record show",
+      "effect": "read"
+    },
+    {
+      "command": "entra domain-dns-record list",
+      "effect": "read"
+    },
+    {
+      "command": "entra domain-dns-record show",
+      "effect": "read"
+    },
+    {
+      "command": "entra certificate-auth-pki list",
+      "effect": "read"
+    },
+    {
+      "command": "entra certificate-auth-pki show",
+      "effect": "read"
+    },
+    {
+      "command": "entra certificate-auth-pki count",
+      "effect": "read"
+    },
+    {
+      "command": "entra certificate-authority list",
+      "effect": "read"
+    },
+    {
+      "command": "entra certificate-authority show",
+      "effect": "read"
+    },
+    {
+      "command": "entra certificate-authority count",
+      "effect": "read"
+    },
+    {
+      "command": "entra subscription list",
+      "effect": "read"
+    },
+    {
+      "command": "entra subscription show",
+      "effect": "read"
+    },
+    {
+      "command": "entra subscription count",
+      "effect": "read"
+    },
+    {
+      "command": "entra on-premises-synchronization list",
+      "effect": "read"
+    },
+    {
+      "command": "entra on-premises-synchronization show",
+      "effect": "read"
+    },
+    {
+      "command": "entra agreement list",
+      "effect": "read"
+    },
+    {
+      "command": "entra agreement show",
+      "effect": "read"
+    },
+    {
+      "command": "entra agreement acceptance list",
+      "effect": "read"
+    },
+    {
+      "command": "entra agreement acceptance show",
+      "effect": "read"
+    },
+    {
+      "command": "entra agreement-acceptance list",
+      "effect": "read"
+    },
+    {
+      "command": "entra agreement-acceptance show",
+      "effect": "read"
+    },
+    {
+      "command": "entra directory-object list",
+      "effect": "read"
+    },
+    {
+      "command": "entra directory-object show",
+      "effect": "read"
+    },
+    {
+      "command": "entra directory-object count",
+      "effect": "read"
+    },
+    {
+      "command": "entra contact list",
+      "effect": "read"
+    },
+    {
+      "command": "entra contact show",
+      "effect": "read"
+    },
+    {
+      "command": "entra contact count",
+      "effect": "read"
+    },
+    {
+      "command": "entra contact show-manager",
+      "effect": "read"
+    },
+    {
+      "command": "entra contact list-direct-reports",
+      "effect": "read"
+    },
+    {
+      "command": "entra contact show-direct-report",
+      "effect": "read"
+    },
+    {
+      "command": "entra contact count-direct-reports",
+      "effect": "read"
+    },
+    {
+      "command": "entra contact list-member-of",
+      "effect": "read"
+    },
+    {
+      "command": "entra contact show-member-of",
+      "effect": "read"
+    },
+    {
+      "command": "entra contact count-member-of",
+      "effect": "read"
+    },
+    {
+      "command": "entra group-lifecycle-policy list",
+      "effect": "read"
+    },
+    {
+      "command": "entra group-lifecycle-policy show",
+      "effect": "read"
+    },
+    {
+      "command": "entra group-lifecycle-policy count",
+      "effect": "read"
+    },
+    {
+      "command": "entra group-setting-template list",
+      "effect": "read"
+    },
+    {
+      "command": "entra group-setting-template show",
+      "effect": "read"
+    },
+    {
+      "command": "entra group-setting-template count",
+      "effect": "read"
+    },
+    {
+      "command": "entra attribute-set list",
+      "effect": "read"
+    },
+    {
+      "command": "entra attribute-set show",
+      "effect": "read"
+    },
+    {
+      "command": "entra attribute-set count",
+      "effect": "read"
+    },
+    {
+      "command": "entra custom-security-attribute-definition list",
+      "effect": "read"
+    },
+    {
+      "command": "entra custom-security-attribute-definition show",
+      "effect": "read"
+    },
+    {
+      "command": "entra custom-security-attribute-definition count",
+      "effect": "read"
+    },
+    {
+      "command": "entra allowed-value list",
+      "effect": "read"
+    },
+    {
+      "command": "entra allowed-value show",
+      "effect": "read"
+    },
+    {
+      "command": "entra allowed-value count",
+      "effect": "read"
+    },
+    {
+      "command": "entra contract list",
+      "effect": "read"
+    },
+    {
+      "command": "entra contract show",
+      "effect": "read"
+    },
+    {
+      "command": "entra contract count",
+      "effect": "read"
+    },
+    {
+      "command": "entra delegated-admin-customer list",
+      "effect": "read"
+    },
+    {
+      "command": "entra delegated-admin-customer show",
+      "effect": "read"
+    },
+    {
+      "command": "entra delegated-admin-relationship list",
+      "effect": "read"
+    },
+    {
+      "command": "entra delegated-admin-relationship show",
+      "effect": "read"
+    },
+    {
+      "command": "entra delegated-admin-relationship list-access-assignments",
+      "effect": "read"
+    },
+    {
+      "command": "entra delegated-admin-relationship show-access-assignment",
+      "effect": "read"
+    },
+    {
+      "command": "entra delegated-admin-relationship list-operations",
+      "effect": "read"
+    },
+    {
+      "command": "entra delegated-admin-relationship show-operation",
+      "effect": "read"
+    },
+    {
+      "command": "entra delegated-admin-relationship list-requests",
+      "effect": "read"
+    },
+    {
+      "command": "entra delegated-admin-relationship show-request",
+      "effect": "read"
+    },
+    {
+      "command": "entra delegated-admin-customer list-service-management-details",
+      "effect": "read"
+    },
+    {
+      "command": "entra delegated-admin-customer show-service-management-detail",
+      "effect": "read"
+    },
+    {
+      "command": "entra delegated-admin-customer count",
+      "effect": "read"
+    },
+    {
+      "command": "entra delegated-admin-customer count-service-management-details",
+      "effect": "read"
+    },
+    {
+      "command": "entra delegated-admin-relationship count",
+      "effect": "read"
+    },
+    {
+      "command": "entra delegated-admin-relationship count-access-assignments",
+      "effect": "read"
+    },
+    {
+      "command": "entra delegated-admin-relationship count-operations",
+      "effect": "read"
+    },
+    {
+      "command": "entra delegated-admin-relationship count-requests",
+      "effect": "read"
+    },
+    {
+      "command": "entra multi-tenant-organization show",
+      "effect": "read"
+    },
+    {
+      "command": "entra multi-tenant-organization join-request show",
+      "effect": "read"
+    },
+    {
+      "command": "entra multi-tenant-organization tenant list",
+      "effect": "read"
+    },
+    {
+      "command": "entra multi-tenant-organization tenant count",
+      "effect": "read"
+    },
+    {
+      "command": "entra tenant-information show",
+      "effect": "read"
+    },
+    {
+      "command": "entra sign-in list",
+      "effect": "read"
+    },
+    {
+      "command": "entra sign-in show",
+      "effect": "read"
+    },
+    {
+      "command": "entra directory-audit list",
+      "effect": "read"
+    },
+    {
+      "command": "entra directory-audit show",
+      "effect": "read"
+    },
+    {
+      "command": "entra provisioning list",
+      "effect": "read"
+    },
+    {
+      "command": "entra provisioning show",
+      "effect": "read"
+    },
+    {
+      "command": "entra application list",
+      "effect": "read"
+    },
+    {
+      "command": "entra application show",
+      "effect": "read"
+    },
+    {
+      "command": "entra service-principal list",
+      "effect": "read"
+    },
+    {
+      "command": "entra service-principal show",
+      "effect": "read"
+    },
+    {
+      "command": "entra application owner list",
+      "effect": "read"
+    },
+    {
+      "command": "entra service-principal owner list",
+      "effect": "read"
+    },
+    {
+      "command": "entra service-principal oauth2-grant list",
+      "effect": "read"
+    },
+    {
+      "command": "entra service-principal app-role-assignment list",
+      "effect": "read"
+    },
+    {
+      "command": "entra service-principal app-role-assignment show",
+      "effect": "read"
+    },
+    {
+      "command": "entra service-principal app-role-assigned-to list",
+      "effect": "read"
+    },
+    {
+      "command": "entra service-principal app-role-assigned-to show",
+      "effect": "read"
+    },
+    {
+      "command": "entra application federated-credential list",
+      "effect": "read"
+    },
+    {
+      "command": "entra application federated-credential show",
+      "effect": "read"
+    },
+    {
+      "command": "entra service-principal federated-credential list",
+      "effect": "read"
+    },
+    {
+      "command": "entra service-principal federated-credential show",
+      "effect": "read"
+    },
+    {
+      "command": "entra risky-user list",
+      "effect": "read"
+    },
+    {
+      "command": "entra risky-user show",
+      "effect": "read"
+    },
+    {
+      "command": "entra risky-user dismiss",
+      "effect": "write"
+    },
+    {
+      "command": "entra risk-detection list",
+      "effect": "read"
+    },
+    {
+      "command": "entra risk-detection correlate",
+      "effect": "read"
+    },
+    {
+      "command": "entra risk-detection show",
+      "effect": "read"
+    },
+    {
+      "command": "entra risky-service-principal list",
+      "effect": "read"
+    },
+    {
+      "command": "entra risky-service-principal show",
+      "effect": "read"
+    },
+    {
+      "command": "entra risky-service-principal history list",
+      "effect": "read"
+    },
+    {
+      "command": "entra risky-service-principal history show",
+      "effect": "read"
+    },
+    {
+      "command": "entra service-principal-risk-detection list",
+      "effect": "read"
+    },
+    {
+      "command": "entra service-principal-risk-detection show",
+      "effect": "read"
+    },
+    {
+      "command": "entra conditional-access policy list",
+      "effect": "read"
+    },
+    {
+      "command": "entra conditional-access policy show",
+      "effect": "read"
+    },
+    {
+      "command": "entra conditional-access policy update",
+      "effect": "write",
+      "note": "Critical lockout risk previews a warning and needs --acknowledge-lockout-risk"
+    },
+    {
+      "command": "entra conditional-access named-location list",
+      "effect": "read"
+    },
+    {
+      "command": "entra conditional-access named-location show",
+      "effect": "read"
+    },
+    {
+      "command": "entra conditional-access auth-strength-policy list",
+      "effect": "read"
+    },
+    {
+      "command": "entra conditional-access auth-strength-policy show",
+      "effect": "read"
+    },
+    {
+      "command": "entra conditional-access combination-configuration list",
+      "effect": "read"
+    },
+    {
+      "command": "entra conditional-access combination-configuration show",
+      "effect": "read"
+    },
+    {
+      "command": "entra conditional-access auth-method-mode list",
+      "effect": "read"
+    },
+    {
+      "command": "entra conditional-access auth-method-mode show",
+      "effect": "read"
+    },
+    {
+      "command": "entra conditional-access template list",
+      "effect": "read"
+    },
+    {
+      "command": "entra conditional-access template show",
+      "effect": "read"
+    },
+    {
+      "command": "entra conditional-access auth-context list",
+      "effect": "read"
+    },
+    {
+      "command": "entra conditional-access auth-context show",
+      "effect": "read"
+    },
+    {
+      "command": "entra conditional-access deleted-policy list",
+      "effect": "read"
+    },
+    {
+      "command": "entra conditional-access deleted-policy show",
+      "effect": "read"
+    },
+    {
+      "command": "entra conditional-access deleted-named-location list",
+      "effect": "read"
+    },
+    {
+      "command": "entra conditional-access deleted-named-location show",
+      "effect": "read"
+    },
+    {
+      "command": "entra identity-provider list",
+      "effect": "read"
+    },
+    {
+      "command": "entra identity-provider show",
+      "effect": "read"
+    },
+    {
+      "command": "entra identity-provider count",
+      "effect": "read"
+    },
+    {
+      "command": "entra identity-provider available-types",
+      "effect": "read"
+    },
+    {
+      "command": "entra federation-configuration list",
+      "effect": "read"
+    },
+    {
+      "command": "entra federation-configuration show",
+      "effect": "read"
+    },
+    {
+      "command": "entra federation-configuration count",
+      "effect": "read"
+    },
+    {
+      "command": "entra federation-configuration available-types",
+      "effect": "read"
+    },
+    {
+      "command": "entra deleted-user list",
+      "effect": "read"
+    },
+    {
+      "command": "entra deleted-user count",
+      "effect": "read"
+    },
+    {
+      "command": "entra deleted-group list",
+      "effect": "read"
+    },
+    {
+      "command": "entra deleted-group count",
+      "effect": "read"
+    },
+    {
+      "command": "entra deleted-application list",
+      "effect": "read"
+    },
+    {
+      "command": "entra deleted-application count",
+      "effect": "read"
+    },
+    {
+      "command": "entra deleted-service-principal list",
+      "effect": "read"
+    },
+    {
+      "command": "entra deleted-service-principal count",
+      "effect": "read"
+    },
+    {
+      "command": "entra deleted-administrative-unit list",
+      "effect": "read"
+    },
+    {
+      "command": "entra deleted-administrative-unit count",
+      "effect": "read"
+    },
+    {
+      "command": "entra deleted-item show",
+      "effect": "read"
+    },
+    {
+      "command": "entra data-policy-operation list",
+      "effect": "read"
+    },
+    {
+      "command": "entra data-policy-operation show",
+      "effect": "read"
+    },
+    {
+      "command": "entra data-policy-operation count",
+      "effect": "read"
+    },
+    {
+      "command": "entra fraud-protection-provider list",
+      "effect": "read"
+    },
+    {
+      "command": "entra fraud-protection-provider show",
+      "effect": "read"
+    },
+    {
+      "command": "entra fraud-protection-provider count",
+      "effect": "read"
+    },
+    {
+      "command": "entra web-application-firewall-provider list",
+      "effect": "read"
+    },
+    {
+      "command": "entra web-application-firewall-provider show",
+      "effect": "read"
+    },
+    {
+      "command": "entra web-application-firewall-provider count",
+      "effect": "read"
+    },
+    {
+      "command": "entra web-application-firewall-verification list",
+      "effect": "read"
+    },
+    {
+      "command": "entra web-application-firewall-verification show",
+      "effect": "read"
+    },
+    {
+      "command": "entra web-application-firewall-verification count",
+      "effect": "read"
+    },
+    {
+      "command": "entra web-application-firewall-verification provider show",
+      "effect": "read"
+    },
+    {
+      "command": "entra access-review definition list",
+      "effect": "read"
+    },
+    {
+      "command": "entra access-review definition show",
+      "effect": "read"
+    },
+    {
+      "command": "entra access-review instance list",
+      "effect": "read"
+    },
+    {
+      "command": "entra access-review instance show",
+      "effect": "read"
+    },
+    {
+      "command": "entra access-review decision list",
+      "effect": "read"
+    },
+    {
+      "command": "entra access-review decision show",
+      "effect": "read"
+    },
+    {
+      "command": "entra access-review contacted-reviewer list",
+      "effect": "read"
+    },
+    {
+      "command": "entra access-review contacted-reviewer show",
+      "effect": "read"
+    },
+    {
+      "command": "entra access-review stage list",
+      "effect": "read"
+    },
+    {
+      "command": "entra access-review stage show",
+      "effect": "read"
+    },
+    {
+      "command": "entra entitlement catalog list",
+      "effect": "read"
+    },
+    {
+      "command": "entra entitlement catalog show",
+      "effect": "read"
+    },
+    {
+      "command": "entra entitlement catalog count",
+      "effect": "read"
+    },
+    {
+      "command": "entra entitlement access-package list",
+      "effect": "read"
+    },
+    {
+      "command": "entra entitlement access-package show",
+      "effect": "read"
+    },
+    {
+      "command": "entra entitlement access-package count",
+      "effect": "read"
+    },
+    {
+      "command": "entra entitlement assignment-policy list",
+      "effect": "read"
+    },
+    {
+      "command": "entra entitlement assignment-policy show",
+      "effect": "read"
+    },
+    {
+      "command": "entra entitlement assignment-policy count",
+      "effect": "read"
+    },
+    {
+      "command": "entra entitlement resource-role-scope list",
+      "effect": "read"
+    },
+    {
+      "command": "entra entitlement resource-role-scope show",
+      "effect": "read"
+    },
+    {
+      "command": "entra entitlement resource-role-scope count",
+      "effect": "read"
+    },
+    {
+      "command": "entra entitlement assignment list",
+      "effect": "read"
+    },
+    {
+      "command": "entra entitlement assignment show",
+      "effect": "read"
+    },
+    {
+      "command": "entra entitlement assignment count",
+      "effect": "read"
+    },
+    {
+      "command": "entra entitlement assignment-request list",
+      "effect": "read"
+    },
+    {
+      "command": "entra entitlement assignment-request show",
+      "effect": "read"
+    },
+    {
+      "command": "entra entitlement assignment-request count",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle workflow list",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle workflow show",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle workflow count",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle workflow-template list",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle workflow-template show",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle workflow-template count",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle task-definition list",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle task-definition show",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle task-definition count",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle settings show",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle run list",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle run show",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle run count",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle user-processing-result list",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle user-processing-result show",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle user-processing-result count",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle subject-processing-result list",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle subject-processing-result show",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle subject-processing-result count",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle task-report list",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle task-report show",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle task-report count",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle task-report task show",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle task-report task-definition show",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle run user-processing-result list",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle run user-processing-result show",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle run user-processing-result count",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle run subject-processing-result list",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle run subject-processing-result show",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle run subject-processing-result count",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle run task-processing-result list",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle run task-processing-result show",
+      "effect": "read"
+    },
+    {
+      "command": "entra lifecycle run task-processing-result count",
+      "effect": "read"
+    },
+    {
+      "command": "api get",
+      "effect": "read",
+      "note": "GET only; Graph decides access"
+    },
+    {
+      "command": "api post",
+      "effect": "write"
+    },
+    {
+      "command": "api put",
+      "effect": "write"
+    },
+    {
+      "command": "api patch",
+      "effect": "write"
+    },
+    {
+      "command": "api delete",
+      "effect": "write"
+    },
+    {
+      "command": "security hunting query",
+      "effect": "read",
+      "note": "Sends file KQL as written; Microsoft documents runHuntingQuery as a read needing only ThreatHunting.Read.All"
+    },
+    {
+      "command": "mail folder create",
+      "effect": "write"
+    },
+    {
+      "command": "mail folder delete",
+      "effect": "write"
+    },
+    {
+      "command": "mail category create",
+      "effect": "write"
+    },
+    {
+      "command": "mail rule create",
+      "effect": "write",
+      "note": "Forwarding, redirect and permanentDelete actions preview a warning"
+    },
+    {
+      "command": "mail rule update",
+      "effect": "write",
+      "note": "Forwarding, redirect and permanentDelete actions preview a warning"
+    },
+    {
+      "command": "mail rule delete",
+      "effect": "write"
+    },
+    {
+      "command": "mail message tag",
+      "effect": "write"
+    },
+    {
+      "command": "mail message flag",
+      "effect": "write"
+    },
+    {
+      "command": "mail message mark",
+      "effect": "write"
+    },
+    {
+      "command": "mail message move",
+      "effect": "write"
+    },
+    {
+      "command": "mail message copy",
+      "effect": "write"
+    },
+    {
+      "command": "mail message trash",
+      "effect": "write"
+    },
+    {
+      "command": "mail attachment save",
+      "effect": "write",
+      "note": "Reads Graph with Mail.Read but saves the bytes to a local file, behind the profile's write settings and exact confirmation"
+    },
+    {
+      "command": "mail message export",
+      "effect": "write",
+      "note": "Reads Graph with Mail.Read but saves the MIME message to a local file, behind the profile's write settings and exact confirmation"
+    },
+    {
+      "command": "mail attachment list",
+      "effect": "read"
+    },
+    {
+      "command": "mail settings show",
+      "effect": "read"
+    },
+    {
+      "command": "mail rule list",
+      "effect": "read"
+    },
+    {
+      "command": "mail rule show",
+      "effect": "read"
+    },
+    {
+      "command": "mail category list",
+      "effect": "read"
+    },
+    {
+      "command": "mail message show",
+      "effect": "read"
+    },
+    {
+      "command": "mail message list",
+      "effect": "read"
+    },
+    {
+      "command": "mail folder list",
+      "effect": "read"
+    },
+    {
+      "command": "mail folder show",
+      "effect": "read"
+    },
+    {
+      "command": "login",
+      "effect": "local"
+    },
+    {
+      "command": "config path",
+      "effect": "local"
+    },
+    {
+      "command": "auth status",
+      "effect": "local"
+    },
+    {
+      "command": "auth logout",
+      "effect": "local"
+    }
+  ]
+}

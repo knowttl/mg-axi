@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
@@ -81,7 +81,7 @@ for (const local of ["pip.py", "pip/__init__.py"]) {
       const venv = spawnSync("python3", ["-m", "venv", "--without-pip", join(dir, "venv")], { encoding: "utf8" });
       assert.equal(venv.status, 0, venv.stderr);
       const work = join(dir, "work");
-      mkdirSync(join(work, "pip"), { recursive: true });
+      mkdirSync(dirname(join(work, local)), { recursive: true });
       writeFileSync(join(work, local), "");
       const record = join(dir, "record.txt");
       const uv = join(dir, "venv", "bin", "uv");
@@ -94,7 +94,7 @@ for (const local of ["pip.py", "pip/__init__.py"]) {
       });
       assert.equal(result.status, 0, result.stderr);
       assert.ok(existsSync(record), "uv was not used");
-      assert.match(readFileSync(record, "utf8"), /^pip install --python \S+\/venv\/bin\/python3 /);
+      assert.equal(readFileSync(record, "utf8"), `pip install --python ${join(dir, "venv", "bin", "python3")} --reinstall --target .pydeps -r tools/requirements.txt`);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

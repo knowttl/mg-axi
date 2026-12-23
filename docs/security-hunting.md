@@ -29,10 +29,13 @@ See [runHuntingQuery](https://learn.microsoft.com/en-us/graph/api/security-secur
 
 KQL input is file-only and is never echoed in results or server errors.
 Microsoft documents advanced hunting as a read: [runHuntingQuery](https://learn.microsoft.com/en-us/graph/api/security-security-runhuntingquery?view=graph-rest-1.0) lists `ThreatHunting.Read.All` as its only permission, and the [permissions reference](https://learn.microsoft.com/en-us/graph/permissions-reference#threathuntingreadall) describes that permission as running hunting queries.
-mg-axi therefore sends the KQL as written, including comments, `let` statements, joins, unions, plugins and stored functions, and Defender decides what the account may run.
+mg-axi therefore sends the KQL as written, including comments, `let` statements, joins, unions, plugins and stored functions, and Defender decides which plugins and functions the account may run.
+A Kusto management command, a statement that starts with a dot, is not a query.
+Microsoft's parser classifies every block of the text and each statement start is checked, so a management command anywhere in the file is refused before credentials.
+`externaldata` makes Microsoft fetch the URL the query names, so any text placed in that URL, including query results, leaves the tenant.
 Before credentials, Microsoft's reference Kusto parser checks syntax locally, trailing semicolons and whitespace are removed, and the row cap is appended on a new line.
 A query that would no longer parse with the cap appended, for example one ending in a semicolon followed by a comment, is refused before credentials.
-Syntax failures keep `VALIDATION_ERROR` (exit 2) and include up to five diagnostics with line, column, code, token and message; allowlist failures also identify the offending token and position.
+Syntax failures and management-command refusals keep `VALIDATION_ERROR` (exit 2) and include up to five diagnostics with line, column, code, token and message.
 Queries and quoted literals are never printed as error excerpts.
 Successful parsing prints no validation claim: table/column availability, types and permissions are still checked by Graph.
 Recognized hunting 400 errors expose only the semantic/syntax error class and line/column, with an opaque fallback for unknown shapes.

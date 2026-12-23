@@ -338,7 +338,7 @@ export async function showGroup(
   const { row, truncated } = project(raw, fields, full);
   const helpHints: string[] = truncated ? [fullHint("entra group show", flags, profileName)] : [];
   if (row["isAssignableToRole"] === true) {
-    helpHints.push("Role-assignable group: `mg-axi entra group member add` supports non-role-assignable groups only; role-assignable membership needs role-management permission and belongs to a later slice, never to this read");
+    helpHints.push("Role-assignable group: `mg-axi entra group member add` previews a warning and needs --acknowledge-risk with the preview digest. Graph also requires RoleManagement.ReadWrite.Directory and Privileged Role Administrator");
   }
   if (helpHints.length) return { group: row, help: helpHints };
   return { group: row };

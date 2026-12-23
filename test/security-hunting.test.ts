@@ -165,7 +165,7 @@ for (const kql of [
 
 for (const kql of [
   "EmailEvents", "// comment\nUrlClickEvents | count",
-  ".show tables", "EmailEvents; DeviceEvents", "let x = EmailEvents; x",
+  "EmailEvents; DeviceEvents", "let x = EmailEvents; x",
   "set query_results_cache_max_age = time(1h); EmailEvents", "EmailEvents | evaluate http_request('https://example.test')",
   "externaldata(x:string)['https://example.test']", "EmailEvents | invoke storedFunction()", "storedFunction",
   "EmailEvents | where customFunction(Subject)", "EmailEvents | where foo.tostring(Subject)",
@@ -178,6 +178,19 @@ for (const kql of [
   await f.run();
   assert.equal(f.requests.length, 1);
   assert.ok(JSON.parse(outputText(f.requests[0]!.body)).Query.endsWith("\n| take 101"));
+});
+
+for (const kql of [
+  ".show tables", "  .drop table EmailEvents", "// comment\n.show tables", ".set-or-append T <| EmailEvents",
+  "EmailEvents;\n.show tables", "let x = 1;\n.drop table EmailEvents", "EmailEvents\n\n.show tables", "EmailEvents | take 1\n\n.alter table T policy retention '{}'",
+] as const) test(`hunting refuses a Kusto management command before credentials: ${JSON.stringify(kql)}`, async t => {
+  const f = fixture(t, { kql });
+  await assert.rejects(f.run(), error => {
+    assert.equal(record(error).code, "VALIDATION_ERROR");
+    return /management commands/.test(outputText(record(error).message));
+  });
+  assert.equal(f.credentials.length, 0);
+  assert.equal(f.requests.length, 0);
 });
 
 for (const args of [["--limit", "10001"], ["--limit", "0"], ["--timespan", "P31D"], ["--timespan", "PT0S"], ["--timespan", "P"], ["--timespan", "PT"], ["--api-version", "beta"], ["--cursor", "x"], ["--query", "EmailEvents"], ["--scopes", HUNTING_SCOPE]]) {

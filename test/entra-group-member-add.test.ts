@@ -3,7 +3,7 @@ import type { AnyProfile } from "../dist/profiles.js";
 import { record, text as outputText, strings, authFakes, delegatedProvider, type OutputRecord } from "./fixtures/typed.ts";
 import type { GraphTransport, TransportRequest, TransportResponse } from "../dist/graph-session.js";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
@@ -290,9 +290,16 @@ test("role-assignable group previews warn about the role-management prerequisite
   assert.equal(f.postRequests.length, 0);
 });
 
-test("role-assignable groups go to Graph after confirmation and its 403 is passed on", async () => {
+function digestOf(result: Record<string, unknown>): string {
+  const digest = String(result.riskAcknowledgement);
+  assert.match(digest, /^[0-9a-f]{16}$/);
+  return digest;
+}
+
+test("role-assignable groups go to Graph after the acknowledged preview and its 403 is passed on", async () => {
   const f = fixture({ group: { ...plainGroup, isAssignableToRole: true }, post: { status: 403, headers: {}, body: JSON.stringify({ error: { code: "Authorization_RequestDenied", message: "Insufficient privileges to complete the operation." } }) } });
-  await assert.rejects(f.run({ execute: true, confirm: gid }), error => {
+  const digest = digestOf(await f.run({}));
+  await assert.rejects(f.run({ execute: true, confirm: gid, "acknowledge-risk": digest }), error => {
     assert.equal(record(error).code, "GRAPH_ERROR");
     return /403/.test(outputText(record(error).message))
       && strings(record(error).suggestions).some(hint => /RoleManagement\.ReadWrite\.Directory/.test(hint));
@@ -302,7 +309,8 @@ test("role-assignable groups go to Graph after confirmation and its 403 is passe
 
 test("role-assignable groups are added when Graph allows it", async () => {
   const f = fixture({ group: { ...plainGroup, isAssignableToRole: true } });
-  const result = await f.run({ execute: true, confirm: gid, scopes: `${WRITE_SCOPE},https://graph.microsoft.com/RoleManagement.ReadWrite.Directory` });
+  const digest = digestOf(await f.run({}));
+  const result = await f.run({ execute: true, confirm: gid, "acknowledge-risk": digest, scopes: `${WRITE_SCOPE},https://graph.microsoft.com/RoleManagement.ReadWrite.Directory` });
   assert.equal(record(result.membership).status, "added");
   assert.equal(f.postRequests.length, 1);
 });
@@ -350,13 +358,39 @@ for (const [groupType, group] of [["security", plainGroup], ["Microsoft 365", m3
 }
 
 for (const state of [undefined, "false", 0, {}, []]) {
-  test(`role-assignable state ${JSON.stringify(state)} leaves the decision to Graph`, async () => {
+  test(`role-assignable state ${JSON.stringify(state)} is an unknown risk that needs the preview digest`, async () => {
     const f = fixture({ group: { ...plainGroup, isAssignableToRole: state } });
-    const result = await f.run({ execute: true, confirm: gid });
+    await assert.rejects(f.run({ execute: true, confirm: gid }), { code: "RISK_ACK_REQUIRED" });
+    assert.equal(f.postRequests.length, 0);
+    const preview = await f.run({});
+    assert.ok(strings(preview.warnings).some(line => /did not say whether this group is role-assignable/.test(line)));
+    const result = await f.run({ execute: true, confirm: gid, "acknowledge-risk": digestOf(preview) });
     assert.equal(record(result.membership).status, "added");
     assert.equal(f.postRequests.length, 1);
   });
 }
+
+test("a role-assignable group sends nothing with only --confirm", async () => {
+  const f = fixture({ group: { ...plainGroup, isAssignableToRole: true } });
+  await assert.rejects(f.run({ execute: true, confirm: gid }), { code: "RISK_ACK_REQUIRED", message: /Nothing was sent/ });
+  assert.equal(f.postRequests.length, 0);
+  assert.equal(existsSync(f.journalPath), false);
+});
+
+test("a group that became role-assignable after a clean preview gets no member", async () => {
+  const preview = await fixture().run({});
+  assert.equal(preview.riskAcknowledgement, undefined);
+  const f = fixture({ group: { ...plainGroup, isAssignableToRole: true } });
+  await assert.rejects(f.run({ execute: true, confirm: gid }), { code: "RISK_ACK_REQUIRED" });
+  assert.equal(f.postRequests.length, 0);
+});
+
+test("a digest from another group's preview does not acknowledge this group", async () => {
+  const unknown = digestOf(await fixture({ group: { ...plainGroup, isAssignableToRole: undefined } }).run({}));
+  const f = fixture({ group: { ...plainGroup, isAssignableToRole: true } });
+  await assert.rejects(f.run({ execute: true, confirm: gid, "acknowledge-risk": unknown }), { code: "RISK_ACK_MISMATCH" });
+  assert.equal(f.postRequests.length, 0);
+});
 
 test("missing group reads as not found without sending", async () => {
   const f = fixture({ group: null });
@@ -493,7 +527,7 @@ test("member-add help names confirmation, scope and refusal without touching the
   });
   assert.match(outputText(help), /--confirm/);
   assert.match(outputText(help), /GroupMember\.ReadWrite\.All/);
-  assert.match(outputText(help), /Role-assignable/);
+  assert.match(outputText(help), /role-assignable group, or one Graph does not describe, previews a warning and needs --acknowledge-risk/);
 });
 
 test("the skill table marks the membership write as a write", () => {

@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { AxiError } from "axi-sdk-js";
-import { validateSyntax } from "./kql.js";
+import { assertNoManagementCommand, validateSyntax } from "./kql.js";
 import type { GraphSession } from "./graph-session.js";
 import type { AnyProfile } from "./profiles.js";
 
@@ -32,14 +32,15 @@ export function huntingServerError(body: string | undefined): AxiError | undefin
 }
 
 // Microsoft documents runHuntingQuery as a read needing only ThreatHunting.Read.All,
-// so the query goes as written and Defender decides what it may run. Only the
-// size, time window and appended row cap are checked here.
+// so the query goes as written and Defender decides what it may run. Only a
+// management command, the size, the time window and the appended row cap are checked here.
 export async function huntingRequest(query: string, timespan: string, limit: number): Promise<{ Query: string; Timespan: string }> {
   if (!Number.isInteger(limit) || limit < 1 || limit > 10_000) invalid("--limit must be between 1 and 10000");
   const duration = /^(?:P(\d+)D|PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)$/.exec(timespan);
   const seconds = duration ? Number(duration[1] ?? 0) * 86400 + Number(duration[2] ?? 0) * 3600 + Number(duration[3] ?? 0) * 60 + Number(duration[4] ?? 0) : 0;
   if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 30 * 86400) invalid("--timespan must be an ISO duration of 1 second to 30 days (for example P1D or PT6H)");
   if (!query.trim() || Buffer.byteLength(query, "utf8") > 100_000) invalid("KQL file must contain 1-100000 bytes of KQL");
+  await assertNoManagementCommand(query, [HELP]);
   await validateSyntax(query);
   const capped = `${query.replace(/[\s;]+$/, "")}\n| take ${limit + 1}`;
   try {

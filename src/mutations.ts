@@ -93,7 +93,7 @@ export type MutationResult =
   | { kind: "dry-run"; preview: MutationPreview }
   | { kind: "noop"; preview: MutationPreview; auditId?: string; duplicate?: boolean }
   | { kind: "success"; preview: MutationPreview; auditId: string; status: number; response: unknown; responseUnreadable?: { code: "RESPONSE_INVALID"; httpStatus: number } }
-  | { kind: "failed"; preview: MutationPreview; auditId: string; status: number; response?: unknown }
+  | { kind: "failed"; preview: MutationPreview; auditId: string; status: number; graphCode?: string; response?: unknown }
   | { kind: "unknown"; preview: MutationPreview; auditId: string; httpStatus: number; guidance: string; response?: unknown };
 
 // The immutable tenant and operation scope: copied from the hand-edited
@@ -257,7 +257,7 @@ function decodeMutationBody(response: MutationTransportResponse): unknown {
       "GRAPH_ERROR", [
         "Check the catalogue permission and role guidance for this operation",
         "A 403 never proves which prerequisite is missing; do not retry blindly",
-      ], { httpStatus: response.status });
+      ], { httpStatus: response.status, ...(fault?.code ? { graphCode: fault.code } : {}) });
   }
   if (response.status === 404) {
     throw mutationFailure(`Graph reports the mutation target as not found or inaccessible (404); Graph does not distinguish missing from hidden`,
@@ -749,7 +749,8 @@ export function createMutationCoordinator(args: {
       }
       if (httpStatus >= 400 && httpStatus < 500 && httpStatus !== 408) {
         recordAudit({ ...meta, kind: "outcome", httpStatus, outcome: "FAILED" });
-        return { kind: "failed", preview: seen, auditId: id, status: httpStatus };
+        const graphCode = mutationGraphFault(error)?.code;
+        return { kind: "failed", preview: seen, auditId: id, status: httpStatus, ...(graphCode ? { graphCode } : {}) };
       }
       recordAudit({ ...meta, kind: "outcome", httpStatus, outcome: "OUTCOME_UNKNOWN" });
       return {

@@ -5,10 +5,12 @@ Contents: [Permissions and usage](#mail-pack) • [Scoped application setup](#sc
 Manually add `"mail"` to the intended profile's `enabledPacks`, for example `"enabledPacks": ["entra", "mail"]`.
 Entra remains the default; enabling mail does not enable writes or downloads.
 Every mail command requires `--mailbox <user-id|upn|me>`.
-Standalone mg-axi supports delegated and scoped application access; hosted mail through artium uses application sign-in only.
+Standalone mg-axi supports delegated and scoped application access.
+Hosted mail through artium uses application sign-in only.
 Graph and the administrator's Exchange permissions decide which mailboxes an account reaches, and mg-axi passes their refusal on.
 `me` is delegated only.
-A delegated read of another user's or a shared mailbox needs the `.Shared` variant of the scope, for example `Mail.Read.Shared`.
+A delegated read of another user's or a shared mailbox needs the `.Shared` variant of `Mail.Read` or `Mail.ReadBasic`, for example `Mail.Read.Shared`.
+Graph has no `MailboxSettings.Read.Shared`, so settings, rules and categories request `MailboxSettings.Read` and Exchange decides which mailboxes it reaches.
 Pass it with `--scopes` where the command offers it, or use `api get --scopes`.
 Commands without `--scopes` request the plain scope, which Graph limits to the signed-in user's own mailbox.
 Quote UPNs containing shell characters, including guest UPNs containing `#EXT#`.
@@ -59,9 +61,13 @@ Tag preserves unrelated categories, flag sets follow-up status and mark sets rea
 Move/copy take `--destination` within the same mailbox and return the old and new IDs; trash always moves to `deleteditems`.
 Folder deletion refuses nonempty and well-known folders.
 Rule create/update take a regular UTF-8 JSON `--file` of at most 64 KiB, with reviewed fields only.
-Forwarding, redirect and permanent-delete actions, in the file or on the rule being changed, show a warning in the preview and send only with the usual `--confirm`.
-A rule that gains one of those actions between the preview read and the send is refused, and nothing is sent.
-The named mail commands provide read-only mailbox settings; delta sync, `$batch` and the Search API are outside those commands.
+Forwarding, redirect and permanent-delete actions, in the file or on the rule being changed, show a warning and a `riskAcknowledgement` digest in the preview.
+The digest covers the mailbox, the rule, the normalized file and the risky actions with their recipients.
+Execution then needs `--acknowledge-risk <digest>` as well as `--confirm`, and recomputes the digest from its fresh reads.
+A rule, file or risk that changed after the preview is refused, and nothing is sent.
+Rule delete needs no acknowledgement, because deleting a rule removes its forwarding.
+The named mail commands provide read-only mailbox settings.
+Delta sync, `$batch` and the Search API are outside those commands.
 For raw `$batch` access, see the [execution contract](execution.md).
 See the [generated skill](../skills/mg-axi/SKILL.md) and leaf `--help` for exact flags, no-op behavior and concurrency limits.
 

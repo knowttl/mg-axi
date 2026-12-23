@@ -84,7 +84,7 @@ Read `code` and `help` before deciding the next action:
 | PROFILE_REQUIRED | Select a provisioned profile; arrange setup if none exists. |
 | AUTH_REQUIRED / 401 | Arrange explicit login or application consent; reads cannot log in interactively. |
 | VALIDATION_ERROR | Correct flags, reviewed fields, time bounds, KQL or cursor context; use leaf help if needed. |
-| POLICY_DENIED | A profile setting the administrator controls (enabled pack, preview, sensitive area or write list) or an unsafe route shape refused it. Ask the administrator to change the profile rather than working around it; Graph and Exchange permissions are reported as GRAPH_ERROR. |
+| POLICY_DENIED | A profile setting the administrator controls (enabled pack, preview, sensitive area or write list) or an unsafe route shape refused it. Ask the administrator to change the profile rather than working around it. Graph and Exchange permissions are reported as GRAPH_ERROR. |
 | GRAPH_ERROR / 403 | Check consent, role, licence and policy; 403 does not say which is missing. |
 | GRAPH_ERROR / 404 | Verify the identifier and visibility; missing and inaccessible are indistinguishable. |
 | GRAPH_ERROR / 429 or 503 | Respect retry-after guidance; do not loop blindly after bounded retries. |

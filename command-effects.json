@@ -82,7 +82,7 @@
     {
       "command": "entra group member add",
       "effect": "write",
-      "note": "Role-assignable groups preview a warning; Graph decides"
+      "note": "A role-assignable group, or one Graph does not describe, previews a warning and needs --acknowledge-risk with the preview digest"
     },
     {
       "command": "entra directory-role list",
@@ -679,7 +679,7 @@
     {
       "command": "entra conditional-access policy update",
       "effect": "write",
-      "note": "Critical lockout risk previews a warning and needs --acknowledge-lockout-risk"
+      "note": "Elevated or critical lockout risk previews a warning and needs --acknowledge-risk with the preview digest"
     },
     {
       "command": "entra conditional-access named-location list",
@@ -1120,7 +1120,7 @@
     {
       "command": "api get",
       "effect": "read",
-      "note": "GET only; Graph decides access"
+      "note": "GET only. Graph decides access"
     },
     {
       "command": "api post",
@@ -1141,7 +1141,7 @@
     {
       "command": "security hunting query",
       "effect": "read",
-      "note": "Sends file KQL as written; Microsoft documents runHuntingQuery as a read needing only ThreatHunting.Read.All"
+      "note": "Sends file KQL as written, except management commands, which are refused. Microsoft documents runHuntingQuery as a read needing only ThreatHunting.Read.All. externaldata makes Microsoft fetch the named URL"
     },
     {
       "command": "mail folder create",
@@ -1158,12 +1158,12 @@
     {
       "command": "mail rule create",
       "effect": "write",
-      "note": "Forwarding, redirect and permanentDelete actions preview a warning"
+      "note": "Forwarding, redirect and permanentDelete actions preview a warning and need --acknowledge-risk with the preview digest"
     },
     {
       "command": "mail rule update",
       "effect": "write",
-      "note": "Forwarding, redirect and permanentDelete actions preview a warning"
+      "note": "Forwarding, redirect and permanentDelete actions, in the file or on the rule, preview a warning and need --acknowledge-risk with the preview digest"
     },
     {
       "command": "mail rule delete",

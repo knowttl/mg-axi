@@ -7,6 +7,7 @@ import { mailText } from "./mail-output.js";
 import { mailWriteTargets, runMailWrites } from "./mail-write-runner.js";
 import type { MutationCoordinator, MutationDefinition } from "./mutations.js";
 import type { AnyProfile } from "./profiles.js";
+import { ACKNOWLEDGE_RISK_FLAG, acknowledgedDigests, checkRiskAcknowledged, type RiskFacts } from "./risk-acknowledgement.js";
 
 export const MAIL_RULE_WRITE_ALTERNATES: Readonly<Record<string, string>> = {
   "POST:/users/{user-id}/mailFolders/{mailFolder-id}/messageRules": "POST:/me/mailFolders/{mailFolder-id}/messageRules",
@@ -30,15 +31,22 @@ const actions: Record<string, (value: unknown) => boolean> = {
   markAsRead: boolean, markImportance: enumeration("low", "normal", "high"), stopProcessingRules: boolean,
   forwardTo: recipients, forwardAsAttachmentTo: recipients, redirectTo: recipients, permanentDelete: boolean,
 };
-function highRiskActions(value: unknown): string[] {
-  if (!object(value)) return [];
-  return HIGH_RISK_ACTIONS.filter(key => {
+// Risk facts per action: recipients as sorted lowercase addresses, permanentDelete as true.
+function highRiskFacts(value: unknown): RiskFacts {
+  if (!object(value)) return {};
+  const facts: RiskFacts = {};
+  for (const key of HIGH_RISK_ACTIONS) {
     const item = value[key];
-    return item !== undefined && item !== null && item !== false && (!Array.isArray(item) || item.length > 0);
-  });
+    if (item === undefined || item === null || item === false || (Array.isArray(item) && item.length === 0)) continue;
+    facts[key] = Array.isArray(item)
+      ? item.map(row => object(row) && object(row.emailAddress) ? String(row.emailAddress.address ?? "").toLowerCase() : "unknown").sort()
+      : true;
+  }
+  return facts;
 }
-function highRiskWarning(where: string, keys: readonly string[]): string {
-  return `${where} ${keys.join(", ")}: forwarding and redirect send mail outside this mailbox and permanentDelete removes mail with no recovery. Check every recipient before confirming`;
+function highRiskWarning(where: string, facts: RiskFacts): string {
+  const listed = Object.entries(facts).map(([key, item]) => Array.isArray(item) ? `${key} ${item.join(" ")}` : key);
+  return `${where} ${listed.join(", ")}: forwarding and redirect send mail outside this mailbox and permanentDelete removes mail with no recovery. Check every recipient before acknowledging the risk`;
 }
 const predicates: Record<string, (value: unknown) => boolean> = {
   ...Object.fromEntries("bodyContains bodyOrSubjectContains categories headerContains recipientContains senderContains subjectContains".split(" ").map(key => [key, strings])),
@@ -95,32 +103,40 @@ export async function writeMailRules(args: {
   const params: Record<string, string> = mailbox === "me" ? {} : { "user-id": mailbox };
   const scopes = profile.mode === "delegated" ? [MAIL_SETTINGS_SCOPE] : undefined;
   const warnings: string[] = [];
-  const previewRisk = new Map<string, string[]>();
-  const payloadRisk = highRiskActions(payload?.actions);
-  if (payloadRisk.length) warnings.push(highRiskWarning("The rule file sets", payloadRisk));
-  const definition = (id: string): MutationDefinition => ({ operation: command.replaceAll(" ", "."), method: creating ? "POST" : deleting ? "DELETE" : "PATCH", version: "v1.0", effect: "disruptive", target: id,
+  const execute = flags.execute === true;
+  const acknowledged = execute ? acknowledgedDigests(flags) : [];
+  const digests = new Map<string, string>();
+  const payloadRisk = highRiskFacts(payload?.actions);
+  if (Object.keys(payloadRisk).length) warnings.push(highRiskWarning("The rule file sets", payloadRisk));
+  const operation = command.replaceAll(" ", ".");
+  // Deleting a rule removes its forwarding, so a delete carries no risk to acknowledge.
+  const assess = (id: string, current: RiskFacts): void => {
+    if (deleting) return;
+    const risk = Object.keys(payloadRisk).length || Object.keys(current).length ? { proposed: payloadRisk, current } : null;
+    const summary = [Object.keys(payloadRisk).length ? highRiskWarning("The rule file sets", payloadRisk) : "", Object.keys(current).length ? highRiskWarning(`Rule ${id} currently has`, current) : ""].filter(Boolean).join(". ");
+    const digest = checkRiskAcknowledged({ execute, acknowledged, operation, target: `${mailbox}/${id}`, payload, risk, summary });
+    if (digest !== undefined) digests.set(id, digest);
+  };
+  const definition = (id: string): MutationDefinition => ({ operation, method: creating ? "POST" : deleting ? "DELETE" : "PATCH", version: "v1.0", effect: "disruptive", target: id,
     path: `/v1.0${mailbox === "me" ? "/me" : `/users/${encodeGraphPathSegment(mailbox)}`}/mailFolders/inbox/messageRules${creating ? "" : `/${encodeGraphPathSegment(id)}`}` });
   const result = await runMailWrites({ ids, coordinator, definition, includeNewId: creating, prepare: async id => ({ payload, options: {
-    execute: flags.execute === true, confirm: id,
+    execute, confirm: id,
     ...(profile.mode === "delegated" ? { scopes: ["https://graph.microsoft.com/MailboxSettings.ReadWrite"] } : {}),
     readState: async () => {
       if (creating) {
         const rules = await session.collect({ profile, operation: resolveSessionOperation("v1.0", "GET", `${root}/mailFolders/{mailFolder-id}/messageRules`), params: { ...params, "mailFolder-id": "inbox" },
           scopes, query: { $select: "id", $top: "1" }, limit: 1, budget: { maxRequests: 1 } });
+        assess(id, {});
         return { ruleCount: rules.value.length, complete: rules.complete };
       }
       const row = await session.execute({ profile, operation: resolveSessionOperation("v1.0", "GET", `${root}/mailFolders/{mailFolder-id}/messageRules/{messageRule-id}`), params: { ...params, "mailFolder-id": "inbox", "messageRule-id": id }, scopes,
-        query: { $select: "id,isReadOnly,actions" } });
-      if (!object(row) || row.id !== id || typeof row.isReadOnly !== "boolean" || !object(row.actions)) throw new AxiError("Graph returned malformed rule metadata", "GRAPH_ERROR");
+        query: { $select: deleting ? "id,isReadOnly" : "id,isReadOnly,actions" } });
+      if (!object(row) || row.id !== id || typeof row.isReadOnly !== "boolean" || (!deleting && !object(row.actions))) throw new AxiError("Graph returned malformed rule metadata", "GRAPH_ERROR");
       if (row.isReadOnly) throw new AxiError("Read-only rules cannot be changed", "POLICY_DENIED");
-      const currentRisk = highRiskActions(row.actions);
-      const seen = previewRisk.get(id);
-      if (seen === undefined) previewRisk.set(id, currentRisk);
-      else if (currentRisk.some(key => !seen.includes(key))) {
-        throw new AxiError(`Rule ${id} gained ${currentRisk.filter(key => !seen.includes(key)).join(", ")} after the preview read; nothing was sent`, "POLICY_DENIED", ["Preview again without --execute and check the warnings"]);
-      }
+      const currentRisk = deleting ? {} : highRiskFacts(row.actions);
+      assess(id, currentRisk);
       const warning = highRiskWarning(`Rule ${id} currently has`, currentRisk);
-      if (currentRisk.length && !warnings.includes(warning)) warnings.push(warning);
+      if (Object.keys(currentRisk).length && !warnings.includes(warning)) warnings.push(warning);
       return { id: row.id, isReadOnly: row.isReadOnly };
     },
   } }) });
@@ -129,7 +145,10 @@ export async function writeMailRules(args: {
     for (const [key, value] of Object.entries(row)) if (typeof value === "string") row[key] = output.text(String(redactGraphValue(value)));
     if (object(row.preview)) for (const [key, value] of Object.entries(row.preview)) if (typeof value === "string") row.preview[key] = output.text(String(redactGraphValue(value)));
   }
-  return { ...result, ...(warnings.length ? { warnings: warnings.map(line => output.text(String(redactGraphValue(line)))) } : {}), help: [...output.help(), "Rule writes require delegated MailboxSettings.Read for safety reads and MailboxSettings.ReadWrite for writes; application mode requires scoped Exchange Application MailboxSettings.ReadWrite, with no MailboxSettings.* application grant in Entra",
-    ...(flags.execute === true ? [] : ["Repeat with --execute and --confirm repeating the file displayName or every --ids target in identical order"]),
+  const riskAcknowledgement = [...digests.values()].join(",");
+  return { ...result, ...(warnings.length ? { warnings: warnings.map(line => output.text(String(redactGraphValue(line)))) } : {}),
+    ...(!execute && riskAcknowledgement ? { riskAcknowledgement } : {}), help: [...output.help(), "Rule writes require delegated MailboxSettings.Read for safety reads and MailboxSettings.ReadWrite for writes; application mode requires scoped Exchange Application MailboxSettings.ReadWrite, with no MailboxSettings.* application grant in Entra",
+    ...(execute ? [] : ["Repeat with --execute and --confirm repeating the file displayName or every --ids target in identical order"]),
+    ...(!execute && riskAcknowledgement ? [`The risk above needs --${ACKNOWLEDGE_RISK_FLAG} ${riskAcknowledgement} on the --execute run. A new preview is needed when the rule, the file or the risk changes`] : []),
   ] };
 }

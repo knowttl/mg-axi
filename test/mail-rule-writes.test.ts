@@ -148,40 +148,73 @@ for (const action of ["update", "delete"]) {
     await assert.rejects(f.run([], "soc", "me", ids), { code: "VALIDATION_ERROR" }); assert.equal(f.credentials.length, 0);
   });
 }
-for (const actions of [{ forwardTo: [{ emailAddress: { address: "external@contoso.example" } }] }, { permanentDelete: true }]) test("update refuses high-risk actions added after the preview read", async t => {
+const forwardTo = (address: string) => ({ forwardTo: [{ emailAddress: { address } }] });
+const ack = (preview: Record<string, unknown>): string[] => {
+  assert.match(String(preview.riskAcknowledgement), /^[0-9a-f]{16}(,[0-9a-f]{16})*$/);
+  return ["--acknowledge-risk", String(preview.riskAcknowledgement)];
+};
+for (const actions of [forwardTo("external@contoso.example"), { permanentDelete: true }]) test(`update refuses ${Object.keys(actions)[0]} gained after the preview read`, async t => {
   const f = fixture(t, "update", { read: (id, count) => response({ id, isReadOnly: false, actions: count === 1 ? {} : actions }) });
   const result = record(await f.run(["--execute", "--confirm", f.confirm]));
-  assert.equal(records(result.results)[0]!.code, "POLICY_DENIED"); assert.equal(f.writes.length, 0);
+  assert.equal(records(result.results)[0]!.code, "RISK_ACK_REQUIRED"); assert.equal(f.writes.length, 0);
   assert.equal(f.journal().at(-1)!.outcome, "NOT_SENT");
 });
+test("update refuses a rule whose forwarding recipient changed after the acknowledged preview", async t => {
+  let address = "external@contoso.example";
+  const f = fixture(t, "update", { read: id => response({ id, isReadOnly: false, actions: forwardTo(address) }) });
+  const preview = record(await f.run([], "soc", "me", "Rule+ID="));
+  address = "another@contoso.example";
+  const result = record(await f.run(["--execute", "--confirm", "Rule+ID=", ...ack(preview)], "soc", "me", "Rule+ID="));
+  assert.equal(records(result.results)[0]!.code, "RISK_ACK_MISMATCH"); assert.equal(f.writes.length, 0);
+});
 for (const [key, value] of [["forwardTo", [{ emailAddress: { address: "external@contoso.example" } }]], ["forwardAsAttachmentTo", [{ emailAddress: { address: "external@contoso.example" } }]], ["redirectTo", [{ emailAddress: { address: "external@contoso.example" } }]], ["permanentDelete", true]] as const) {
-  test(`create with ${key} previews a warning and sends after confirmation`, async t => {
+  test(`create with ${key} previews a warning and sends only with the preview digest`, async t => {
     const payload = { ...rule, actions: { [key]: value } };
     const f = fixture(t, "create", { payload });
     const preview = record(await f.run());
     assert.ok((preview.warnings as string[]).some(line => line.includes(key) && /no recovery|outside this mailbox/.test(line)));
     assert.equal(f.writes.length, 0);
-    const result = record(await f.run(["--execute", "--confirm", f.confirm]));
+    const refused = record(await f.run(["--execute", "--confirm", f.confirm]));
+    assert.equal(records(refused.results)[0]!.code, "RISK_ACK_REQUIRED"); assert.equal(f.writes.length, 0);
+    const result = record(await f.run(["--execute", "--confirm", f.confirm, ...ack(preview)]));
     assert.equal(records(result.results)[0]!.status, "success");
     assert.deepEqual(JSON.parse(f.writes[0]!.body!), payload);
   });
 }
-test("update of a rule that already forwards warns and sends after confirmation", async t => {
-  const f = fixture(t, "update", { read: id => response({ id, isReadOnly: false, actions: { forwardTo: [{ emailAddress: { address: "external@contoso.example" } }] } }) });
+test("create refuses a rule file swapped for one with the same name after the preview", async t => {
+  const f = fixture(t, "create", { payload: { ...rule, actions: forwardTo("external@contoso.example") } });
   const preview = record(await f.run());
-  assert.ok((preview.warnings as string[]).some(line => line.includes("currently has forwardTo")));
-  const result = record(await f.run(["--execute", "--confirm", f.confirm]));
+  writeFileSync(f.file, JSON.stringify({ ...rule, actions: forwardTo("another@contoso.example") }));
+  const result = record(await f.run(["--execute", "--confirm", f.confirm, ...ack(preview)]));
+  assert.equal(records(result.results)[0]!.code, "RISK_ACK_MISMATCH"); assert.equal(f.writes.length, 0);
+});
+test("update of rules that already forward warns and sends with the preview digests", async t => {
+  const f = fixture(t, "update", { read: id => response({ id, isReadOnly: false, actions: forwardTo("external@contoso.example") }) });
+  const preview = record(await f.run());
+  assert.ok((preview.warnings as string[]).some(line => line.includes("currently has forwardTo external@contoso.example")));
+  assert.equal(String(preview.riskAcknowledgement).split(",").length, 2);
+  const result = record(await f.run(["--execute", "--confirm", f.confirm, ...ack(preview)]));
   assert.ok(records(result.results).every(row => row.status === "success")); assert.equal(f.writes.length, 2);
 });
-test("Graph refusal of a forwarding rule is passed on", async t => {
-  const f = fixture(t, "create", { payload: { ...rule, actions: { forwardTo: [{ emailAddress: { address: "external@contoso.example" } }] } },
-    write: () => ({ status: 403, headers: {}, body: '{"error":{"code":"ErrorAccessDenied","message":"Access is denied."}}' }) });
-  const result = record(await f.run(["--execute", "--confirm", f.confirm]));
-  assert.equal(records(result.results)[0]!.status, "failed"); assert.equal(f.writes.length, 1);
+test("Graph refusal of a forwarding rule is passed on with Graph's error code", async t => {
+  const payload = { ...rule, actions: forwardTo("external@contoso.example") };
+  const f = fixture(t, "create", { payload, write: () => ({ status: 403, headers: {}, body: '{"error":{"code":"ErrorAccessDenied","message":"Access is denied."}}' }) });
+  const preview = record(await f.run());
+  const result = record(await f.run(["--execute", "--confirm", f.confirm, ...ack(preview)]));
+  const row = records(result.results)[0]!;
+  assert.equal(row.status, "failed"); assert.equal(row.httpStatus, 403); assert.equal(row.graphCode, "ErrorAccessDenied"); assert.equal(f.writes.length, 1);
 });
-test("delete can remove a rule containing high-risk actions", async t => {
-  const f = fixture(t, "delete", { read: id => response({ id, isReadOnly: false, actions: { permanentDelete: true } }) });
+for (const actions of [{ permanentDelete: true }, forwardTo("external@contoso.example")]) test(`delete removes a rule with ${Object.keys(actions)[0]} without a risk warning`, async t => {
+  const f = fixture(t, "delete", { read: id => response({ id, isReadOnly: false, actions }) });
+  const preview = record(await f.run());
+  assert.equal(preview.warnings, undefined); assert.equal(preview.riskAcknowledgement, undefined);
   assert.ok(records(record(await f.run(["--execute", "--confirm", f.confirm])).results).every(row => row.status === "success"));
+});
+test("delete still removes a rule that gained forwarding between the reads", async t => {
+  const f = fixture(t, "delete", { read: (id, count) => response({ id, isReadOnly: false, actions: count === 1 ? {} : forwardTo("external@contoso.example") }) });
+  const result = record(await f.run(["--execute", "--confirm", f.confirm]));
+  assert.ok(records(result.results).every(row => row.status === "success")); assert.equal(f.writes.length, 2);
+  assert.equal(result.warnings, undefined);
 });
 test("create reports unknown when Graph omits the new ID", async t => {
   const f = fixture(t, "create", { write: () => response({}) });

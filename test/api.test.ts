@@ -209,6 +209,18 @@ test("delegated raw mail sends shared scopes and other mailboxes to Graph", asyn
   assert.equal(unrelated.requests.length, 0);
 });
 
+test("delegated raw mail settings refuse a MailboxSettings.Read.Shared scope Graph does not have", async () => {
+  const profile = { ...delegatedProfile, enabledPacks: ["entra", "mail"] } as const;
+  const f = read({ path: "/users/other@example.com/mailboxSettings", profile, scopes: "https://graph.microsoft.com/MailboxSettings.Read.Shared" });
+  await assert.rejects(f.run({}), error => record(error).code === "VALIDATION_ERROR"
+    && strings(record(error).suggestions).some(hint => /MailboxSettings\.Read has no \.Shared variant/.test(hint)));
+  assert.equal(f.requests.length, 0);
+  const plain = read({ path: "/users/other@example.com/mailboxSettings", profile, scopes: "https://graph.microsoft.com/MailboxSettings.Read" });
+  assert.equal(plain.requests.length, 0);
+  await plain.run({});
+  assert.equal(plain.requests.length, 1);
+});
+
 test("Graph's 403 for another user's mailbox is passed on", async () => {
   const f = read({ path: "/users/other@example.com/%6dessages", profile: { ...delegatedProfile, enabledPacks: ["entra", "mail"] }, scopes: "https://graph.microsoft.com/Mail.Read" },
     json(403, { error: { code: "ErrorAccessDenied", message: "Access is denied." } }));

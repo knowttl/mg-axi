@@ -22,13 +22,14 @@ export function isMailRoute(segments: readonly string[]): boolean {
 }
 
 // A delegated mail read names one scope: the read's own scope, a broader mail
-// scope, or its .Shared variant for another user's or a shared mailbox.
+// scope, or for Mail.* scopes the .Shared variant for another user's or a shared mailbox.
+// Graph has no MailboxSettings.Read.Shared, so settings, rules and categories take MailboxSettings.Read.
 // Graph and the administrator's Exchange permissions decide which mailboxes it reaches.
 export function checkMailScopes(profile: AnyProfile, scopes: string[] | undefined, operation: { owningSlice: string | null; path: string }) {
   const scope = operation.owningSlice === "MAIL-03" || operation.path.endsWith("/attachments") ? MAIL_MESSAGE_SCOPE : operation.owningSlice === "MAIL-04" ? MAIL_SETTINGS_SCOPE : MAIL_FOLDER_SCOPE;
   const accepted = scope === MAIL_FOLDER_SCOPE ? [MAIL_FOLDER_SCOPE, MAIL_MESSAGE_SCOPE] : [scope];
-  const requested = scopes?.length === 1 ? scopes[0]!.replace(/\.Shared$/i, "") : undefined;
+  const requested = scopes?.length === 1 ? scopes[0]!.replace(/^(https:\/\/graph\.microsoft\.com\/Mail\.Read(?:Basic)?)\.Shared$/i, "$1") : undefined;
   if (profile.mode === "delegated" && (requested === undefined || !accepted.includes(requested))) {
-    throw new AxiError(`Mail reads require the delegated ${scope} scope`, "VALIDATION_ERROR", ["Use Mail.Read for message show and attachments, MailboxSettings.Read for settings, rules and categories, and Mail.ReadBasic for message lists and folders; add .Shared, for example Mail.Read.Shared, for another user's or a shared mailbox"]);
+    throw new AxiError(`Mail reads require the delegated ${scope} scope`, "VALIDATION_ERROR", ["Use Mail.Read for message show and attachments, MailboxSettings.Read for settings, rules and categories, and Mail.ReadBasic for message lists and folders. Add .Shared to Mail.Read or Mail.ReadBasic, for example Mail.Read.Shared, for another user's or a shared mailbox. MailboxSettings.Read has no .Shared variant"]);
   }
 }

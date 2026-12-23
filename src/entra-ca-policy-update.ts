@@ -3,6 +3,7 @@ import type { GraphSession, SessionOperation } from "./graph-session.js";
 import { encodeGraphPathSegment, redactGraphValue, REDACTED } from "./graph-session.js";
 import type { MutationCoordinator } from "./mutations.js";
 import type { AnyProfile } from "./profiles.js";
+import { ACKNOWLEDGE_RISK_FLAG, acknowledgedDigests, checkRiskAcknowledged, type RiskFacts } from "./risk-acknowledgement.js";
 
 // WRITE-04 usage, reviewed fields, permissions and lockout requirements are
 // owned by README.md; shared execution gates are owned by docs/execution.md.
@@ -264,11 +265,11 @@ function touchesEnforcement(payload: Partial<Record<CaPolicyWritableField, unkno
   return ENFORCEMENT_FIELDS.some(field => Object.hasOwn(payload, field));
 }
 
-function executeHint(policyId: string, elevated: boolean, profileName: string): string {
+function executeHint(policyId: string, digest: string | undefined, profileName: string): string {
   const shell = (value: string): string =>
     /^[A-Za-z0-9_.,:/@=-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
   return `mg-axi entra conditional-access policy update --id ${shell(policyId)} <reviewed field flags>`
-    + ` --execute --confirm ${shell(policyId)}${elevated ? " --acknowledge-lockout-risk" : ""}`
+    + ` --execute --confirm ${shell(policyId)}${digest ? ` --${ACKNOWLEDGE_RISK_FLAG} ${digest}` : ""}`
     + ` --profile ${shell(profileName)}`;
 }
 
@@ -278,36 +279,21 @@ function showHint(policyId: string, profileName: string): string {
   return `mg-axi entra conditional-access policy show --id ${shell(policyId)} --profile ${shell(profileName)}`;
 }
 
-function assertLockoutGates(
+// Lockout analysis must be available for any enforcement change. Elevated
+// and critical levels are risks the caller acknowledges with the preview digest.
+function lockoutRisk(
   payload: Partial<Record<CaPolicyWritableField, unknown>>,
   assessment: LockoutAssessment,
-  acknowledged: boolean,
-): void {
-  if (!touchesEnforcement(payload)) return;
+): RiskFacts | null {
+  if (!touchesEnforcement(payload)) return null;
   if (!assessment.available) {
     throw new AxiError(
-      `Refusing policy update: ${assessment.reason}; the operation stays disabled without lockout analysis`,
+      `Refusing policy update: ${assessment.reason}. The operation stays disabled without lockout analysis`,
       "OPERATION_BLOCKED",
       ["Read back the policy and retry only when its conditions, user scope and grant controls are verifiable"],
     );
   }
-  if (assessment.level === "critical" && !acknowledged) {
-    throw new AxiError(
-      `Policy update needs --acknowledge-lockout-risk: ${assessment.findings.join("; ")}`,
-      "LOCKOUT_ACK_REQUIRED",
-      [
-        "Confirm a working break-glass account is excluded, or narrow user, client or application conditions, before acknowledging",
-        "Re-run with --acknowledge-lockout-risk only after that check",
-      ],
-    );
-  }
-  if (assessment.level === "elevated" && !acknowledged) {
-    throw new AxiError(
-      "Policy update needs --acknowledge-lockout-risk: protected-account coverage cannot be established from policy targeting alone",
-      "LOCKOUT_ACK_REQUIRED",
-      ["Re-run with --acknowledge-lockout-risk after confirming emergency-access coverage"],
-    );
-  }
+  return assessment.level === "none" ? null : { lockout: assessment.level, findings: assessment.findings };
 }
 
 export async function updateCaPolicy(args: {
@@ -331,9 +317,13 @@ export async function updateCaPolicy(args: {
     );
   }
   const payload = parsePolicyUpdate(flags, help);
-  const acknowledged = flags["acknowledge-lockout-risk"] === true;
   const definition = caPolicyDefinition(policyId, payload);
   const execute = flags.execute === true;
+  const acknowledged = execute ? acknowledgedDigests(flags) : [];
+  const checkRisk = (assessment: LockoutAssessment): string | undefined => checkRiskAcknowledged({
+    execute, acknowledged, operation: definition.operation, target: policyId, payload, risk: lockoutRisk(payload, assessment),
+    summary: assessment.available ? assessment.findings.join(". ") : "",
+  });
   // Gates first: preview refuses read-only, unscoped and beta-bound profiles
   // before any read, credential or transport.
   coordinator.preview(definition);
@@ -378,34 +368,27 @@ export async function updateCaPolicy(args: {
   };
   if (!execute) {
     const critical = assessment.available && assessment.level === "critical";
-    const elevated = critical || (assessment.available && assessment.level === "elevated");
+    const digest = noop || !assessment.available ? undefined : checkRisk(assessment);
     return {
       preview,
-      ...(critical && !noop && touchesEnforcement(payload) ? { warnings: assessment.findings } : {}),
+      ...(digest !== undefined && assessment.available ? { warnings: assessment.findings, riskAcknowledgement: digest } : {}),
       help: [
         ...(noop
           ? ["Already in the desired state; no update is needed"]
-          : [executeHint(policyId, elevated, profileName)]),
+          : [executeHint(policyId, digest, profileName)]),
         ...(!noop
           ? ["Policy updates are disruptive: the --execute run needs the typed --confirm value shown above"]
           : []),
-        ...(elevated && !noop ? [`${critical ? "Critical lockout risk" : "Unverified admin and break-glass coverage"} needs --acknowledge-lockout-risk on the --execute run`] : []),
+        ...(digest !== undefined ? [`${critical ? "Critical lockout risk" : "Unverified admin and break-glass coverage"} needs --${ACKNOWLEDGE_RISK_FLAG} ${digest} on the --execute run. Confirm a working break-glass account is excluded first. A new preview is needed when the policy, the payload or the risk changes`] : []),
         showHint(policyId, profileName),
       ],
     };
   }
   if (noop) return { noop: true, policy: { id: current["id"] } };
-  assertLockoutGates(payload, assessment, acknowledged);
+  checkRisk(assessment);
   const readState = async (): Promise<PolicyRecord> => {
     const fresh = await readPolicy(session, profile, readOperation, policyId);
-    const freshAssessment = analyzeLockout(fresh, payload);
-    assertLockoutGates(payload, freshAssessment, acknowledged);
-    if (touchesEnforcement(payload) && freshAssessment.available && freshAssessment.level === "critical"
-      && !(assessment.available && assessment.level === "critical")) {
-      throw new AxiError("Refusing policy update: lockout risk rose to critical after the first read; nothing was sent", "OPERATION_BLOCKED", [
-        `Preview again with ${showHint(policyId, profileName)} and check the warnings before acknowledging`,
-      ]);
-    }
+    checkRisk(analyzeLockout(fresh, payload));
     return fresh;
   };
   const result = await coordinator.execute(definition, {

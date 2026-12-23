@@ -43,7 +43,7 @@ export async function runMailWrites(args: {
           : { newId: redactGraphValue(newId) } : {}),
         ...(result.kind === "dry-run" ? { preview: { ...result.preview } } : {}),
         ...(result.kind === "unknown" ? { guidance: result.guidance } : {}),
-        ...(result.kind === "failed" ? { httpStatus: result.status } : {}) });
+        ...(result.kind === "failed" ? { httpStatus: result.status, ...(result.graphCode ? { graphCode: result.graphCode } : {}) } : {}) });
       stopped = result.kind === "failed" || result.kind === "unknown" || missingId === true;
     } catch (error) {
       // Preserve earlier outcomes even if a read or journal failed. In

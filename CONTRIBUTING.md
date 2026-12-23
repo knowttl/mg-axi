@@ -58,4 +58,4 @@ During 0.x development, feature changes produce patch releases under the current
 Minor versions are cut intentionally.
 The deprecated top-level `login` and `AZURE_FEDERATED_TOKEN_FILE` aliases remain supported through the next intentionally cut minor release and become eligible for removal after that release.
 Patch releases do not expire either alias.
-The [release workflow](.github/workflows/release-please.yml) builds, lints, tests and checks generated docs before publishing with npm provenance.
+The [release workflow](.github/workflows/release-please.yml) only builds and publishes with npm provenance, so the checks above must pass before merge.

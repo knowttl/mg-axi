@@ -249,7 +249,7 @@ for (const linked of [false, true] as const) {
       cpSync(resolve("inventory"), join(build, "inventory"), { recursive: true });
       cpSync(resolve("package.json"), join(build, "package.json"));
       const result = spawnSync(process.execPath, [join(build, "dist/bin/mg-axi.js"), "setup", "hooks"],
-        { encoding: "utf8", timeout: 30000, env: { ...baseEnv(dir, config), TMPDIR: tmpdir() } });
+        { encoding: "utf8", timeout: 30000, env: { ...baseEnv(dir, config), TMPDIR: tmpdir(), TEMP: tmpdir(), TMP: tmpdir() } });
       assert.equal(result.status, 1, result.stdout + result.stderr);
       assert.match(result.stdout, /HOOK_INSTALL_FAILED/, result.stderr);
       assert.deepEqual(readdirSync(dir), []);

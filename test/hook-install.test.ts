@@ -61,3 +61,15 @@ test("hook install stops when a target changes between reading and writing", () 
   assert.deepEqual(installHooksWithoutCodexConfig(targets, options), []);
   assert.equal(JSON.parse(readFileSync(targets.codex, "utf8")).edited, true);
 }));
+
+test("hook install in independent mode still writes the files whose own update succeeded", () => withHome((home) => {
+  const targets = userHookTargets(home);
+  mkdirSync(join(home, ".claude"));
+  writeFileSync(targets.claude, "{broken");
+  const plugin = join(targets.openCodePlugins, "axi-mg-axi-hook.js");
+  const failures = installHooksWithoutCodexConfig(targets, options, undefined, true);
+  assert.ok(failures[0]!.startsWith(`${targets.claude}: `), failures[0]);
+  assert.deepEqual(failures.slice(1), [`Written: ${targets.codex}, ${plugin}`, `Not written: ${targets.claude}`, "Fix the cause, then run setup hooks again"]);
+  assert.equal(readFileSync(targets.claude, "utf8"), "{broken");
+  assert.ok(fs.existsSync(targets.codex) && fs.existsSync(plugin));
+}));

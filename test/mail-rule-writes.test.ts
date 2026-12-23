@@ -218,11 +218,32 @@ test("a malformed --acknowledge-risk digest is refused before any read", async t
 for (const [name, actions] of [
   ["a recipient without an address", { forwardTo: [{ emailAddress: { name: "No address" } }] }],
   ["a forwardTo that is not a list", { forwardTo: { emailAddress: { address: "external@contoso.example" } } }],
+  ["a forwardTo that is false", { forwardTo: false }],
+  ["a permanentDelete that is not a boolean", { permanentDelete: "true" }],
 ] as const) test(`update warns of ${name} on the current rule as unknown`, async t => {
   const f = fixture(t, "update", { read: id => response({ id, isReadOnly: false, actions }) });
   const preview = record(await f.run([], "soc", "me", "Rule+ID="));
-  assert.ok((preview.warnings as string[]).some(line => line.includes("currently has forwardTo unknown")));
+  assert.ok((preview.warnings as string[]).some(line => /currently has (?:forwardTo|permanentDelete) unknown/.test(line)));
   assert.match(String(preview.riskAcknowledgement), /^[0-9a-f]{16}$/);
+});
+for (const actions of [{ permanentDelete: false }, { permanentDelete: null, forwardTo: null }, { forwardTo: [], redirectTo: [] }, { moveToFolder: "archive" }]) test(`update of a rule with ${JSON.stringify(actions)} needs no acknowledgement`, async t => {
+  const f = fixture(t, "update", { read: id => response({ id, isReadOnly: false, actions }) });
+  const preview = record(await f.run([], "soc", "me", "Rule+ID="));
+  assert.equal(preview.warnings, undefined); assert.equal(preview.riskAcknowledgement, undefined);
+  const result = record(await f.run(["--execute", "--confirm", "Rule+ID="], "soc", "me", "Rule+ID="));
+  assert.equal(records(result.results)[0]!.status, "success");
+});
+test("a secret in a rule file recipient is redacted in the warning and the refusal", async t => {
+  const secret = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJ0ZXN0In0", "c2lnbmF0dXJlLXZhbHVl"].join(".");
+  const f = fixture(t, "create", { payload: { ...rule, actions: forwardTo(`user+${secret}@contoso.example`) } });
+  const preview = record(await f.run());
+  const refused = record(await f.run(["--execute", "--confirm", f.confirm]));
+  assert.equal(records(refused.results)[0]!.code, "RISK_ACK_REQUIRED");
+  for (const shown of [preview, refused]) {
+    assert.ok(JSON.stringify(shown).includes("The rule file sets forwardTo"));
+    for (const part of secret.split(".")) assert.ok(!JSON.stringify(shown).toLowerCase().includes(part.toLowerCase()));
+  }
+  assert.equal(f.writes.length, 0);
 });
 test("the digest compares file recipients to Graph's in one form and the file is sent as written", async t => {
   const written = { isEnabled: true, actions: { forwardTo: [{ emailAddress: { address: "Zed@Contoso.example" } }, { emailAddress: { address: "abe@contoso.example" } }] } };

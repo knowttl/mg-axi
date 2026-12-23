@@ -279,6 +279,16 @@ function showHint(policyId: string, profileName: string): string {
   return `mg-axi entra conditional-access policy show --id ${shell(policyId)} --profile ${shell(profileName)}`;
 }
 
+// The current policy as the digest sees it. Graph's lists are sets, so their
+// order does not count, and neither do its response annotations. The type of an
+// object does, because it can decide what the object covers.
+function policyFacts(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(policyFacts).sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1));
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).filter(([key]) => !key.includes("@odata.") || key === "@odata.type").sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([key, item]) => [key, policyFacts(item)]));
+}
+
 // Lockout analysis must be available for any enforcement change. Elevated
 // and critical levels are risks the caller acknowledges with the preview digest.
 // The risk carries the policy's current enforcement fields too, so a changed
@@ -298,7 +308,7 @@ function lockoutRisk(
     );
   }
   if (assessment.level === "none") return null;
-  const policy = Object.fromEntries(ENFORCEMENT_FIELDS.map(field => [field, Object.hasOwn(current, field) ? current[field] ?? null : null]));
+  const policy = Object.fromEntries(ENFORCEMENT_FIELDS.map(field => [field, Object.hasOwn(current, field) ? policyFacts(current[field] ?? null) : null]));
   return { lockout: assessment.level, findings: assessment.findings, policy };
 }
 

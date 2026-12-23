@@ -33,18 +33,20 @@ const actions: Record<string, (value: unknown) => boolean> = {
 };
 // Risk facts per action: recipients as sorted lower-case addresses, permanentDelete as true.
 // A recipient without an address, or a recipient action that is not a list, reads as "unknown".
-function recipientAddress(row: unknown): string {
+function recipientAddress(row: unknown, shown: boolean): string {
   const address = object(row) && object(row.emailAddress) ? row.emailAddress.address : undefined;
-  return typeof address === "string" && address ? address.toLowerCase() : "unknown";
+  if (typeof address !== "string" || !address) return "unknown";
+  // Secret patterns depend on case, so redaction comes before lower-casing.
+  return (shown ? String(redactGraphValue(address)) : address).toLowerCase();
 }
-function highRiskFacts(value: unknown): RiskFacts {
+function highRiskFacts(value: unknown, shown = false): RiskFacts {
   if (!object(value)) return {};
   const facts: RiskFacts = {};
   for (const key of HIGH_RISK_ACTIONS) {
     const item = value[key];
-    if (item === undefined || item === null || item === false || (Array.isArray(item) && item.length === 0)) continue;
+    if (item === undefined || item === null || (key === "permanentDelete" && item === false) || (Array.isArray(item) && item.length === 0)) continue;
     facts[key] = key === "permanentDelete" ? item === true ? true : "unknown"
-      : Array.isArray(item) ? item.map(recipientAddress).sort() : ["unknown"];
+      : Array.isArray(item) ? item.map(row => recipientAddress(row, shown)).sort() : ["unknown"];
   }
   return facts;
 }
@@ -54,8 +56,10 @@ function digestPayload(payload: ObjectValue | undefined): unknown {
   if (!payload || !object(payload.actions)) return payload;
   return { ...payload, actions: { ...payload.actions, ...highRiskFacts(payload.actions) } };
 }
-function highRiskWarning(where: string, facts: RiskFacts): string {
-  const listed = Object.entries(facts).map(([key, item]) => Array.isArray(item) ? `${key} ${item.join(" ")}` : key);
+function highRiskWarning(where: string, actions: unknown): string | undefined {
+  const facts = Object.entries(highRiskFacts(actions, true));
+  if (!facts.length) return undefined;
+  const listed = facts.map(([key, item]) => Array.isArray(item) ? `${key} ${item.join(" ")}` : item === "unknown" ? `${key} unknown` : key);
   return `${where} ${listed.join(", ")}: forwarding and redirect send mail outside this mailbox and permanentDelete removes mail with no recovery. Check every recipient before acknowledging the risk`;
 }
 const predicates: Record<string, (value: unknown) => boolean> = {
@@ -117,13 +121,16 @@ export async function writeMailRules(args: {
   const execute = acknowledgement.execute;
   const digests = new Map<string, string>();
   const payloadRisk = highRiskFacts(payload?.actions);
-  if (Object.keys(payloadRisk).length) warnings.push(highRiskWarning("The rule file sets", payloadRisk));
+  const payloadWarning = highRiskWarning("The rule file sets", payload?.actions);
+  if (payloadWarning) warnings.push(payloadWarning);
   const operation = command.replaceAll(" ", ".");
   // Deleting a rule removes its forwarding, so a delete carries no risk to acknowledge.
-  const assess = (id: string, current: RiskFacts): void => {
+  const assess = (id: string, actions?: unknown): void => {
     if (deleting) return;
+    const current = highRiskFacts(actions), currentWarning = highRiskWarning(`Rule ${id} currently has`, actions);
+    if (currentWarning && !warnings.includes(currentWarning)) warnings.push(currentWarning);
     const risk = Object.keys(payloadRisk).length || Object.keys(current).length ? { proposed: payloadRisk, current } : null;
-    const summary = [Object.keys(payloadRisk).length ? highRiskWarning("The rule file sets", payloadRisk) : "", Object.keys(current).length ? highRiskWarning(`Rule ${id} currently has`, current) : ""].filter(Boolean).join(". ");
+    const summary = [payloadWarning, currentWarning].filter(Boolean).join(". ");
     const digest = acknowledgement.check({ operation, target: `${mailbox}/${id}`, payload: digestPayload(payload), risk, summary });
     if (digest !== undefined) digests.set(id, digest);
   };
@@ -136,17 +143,14 @@ export async function writeMailRules(args: {
       if (creating) {
         const rules = await session.collect({ profile, operation: resolveSessionOperation("v1.0", "GET", `${root}/mailFolders/{mailFolder-id}/messageRules`), params: { ...params, "mailFolder-id": "inbox" },
           scopes, query: { $select: "id", $top: "1" }, limit: 1, budget: { maxRequests: 1 } });
-        assess(id, {});
+        assess(id);
         return { ruleCount: rules.value.length, complete: rules.complete };
       }
       const row = await session.execute({ profile, operation: resolveSessionOperation("v1.0", "GET", `${root}/mailFolders/{mailFolder-id}/messageRules/{messageRule-id}`), params: { ...params, "mailFolder-id": "inbox", "messageRule-id": id }, scopes,
         query: { $select: deleting ? "id,isReadOnly" : "id,isReadOnly,actions" } });
       if (!object(row) || row.id !== id || typeof row.isReadOnly !== "boolean" || (!deleting && !object(row.actions))) throw new AxiError("Graph returned malformed rule metadata", "GRAPH_ERROR");
       if (row.isReadOnly) throw new AxiError("Read-only rules cannot be changed", "POLICY_DENIED");
-      const currentRisk = deleting ? {} : highRiskFacts(row.actions);
-      assess(id, currentRisk);
-      const warning = highRiskWarning(`Rule ${id} currently has`, currentRisk);
-      if (Object.keys(currentRisk).length && !warnings.includes(warning)) warnings.push(warning);
+      assess(id, row.actions);
       return { id: row.id, isReadOnly: row.isReadOnly };
     },
   } }) });

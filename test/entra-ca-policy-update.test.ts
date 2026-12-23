@@ -879,6 +879,24 @@ for (const [name, change] of [
   });
 }
 
+test("an unchanged policy that Graph returns in another order or with other annotations keeps the digest", async () => {
+  const state = setupProfiles();
+  try {
+    enableWrites(state.dir);
+    const base = allUsersPolicy();
+    const [one, two] = ["99999999-9999-4999-8999-999999999991", "99999999-9999-4999-8999-999999999992"];
+    const policy = (excludeUsers: string[], builtInControls: string[], context: string) => allUsersPolicy({
+      state: "disabled",
+      conditions: { ...base.conditions, users: { includeUsers: ["All"], excludeUsers, excludeGroups: [] } },
+      grantControls: { "authenticationStrength@odata.context": context, operator: "OR", builtInControls },
+    });
+    const preview = await executeArgv(updateArgs(["--state", "enabled"]), fixture({ reads: [policy([one!, two!], ["mfa", "compliantDevice"], "a")] }).overrides);
+    const f = fixture({ reads: [policy([two!, one!], ["compliantDevice", "mfa"], "b")] });
+    await executeArgv(updateArgs(["--state", "enabled", "--execute", "--confirm", policyId, ...ack(preview)]), f.overrides);
+    assert.equal(f.mutRequests.length, 1);
+  } finally { teardown(state); }
+});
+
 test("a malformed --acknowledge-risk digest is refused before any read", async () => {
   const state = setupProfiles();
   try {

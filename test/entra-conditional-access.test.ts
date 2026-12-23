@@ -478,6 +478,16 @@ for (const [mode, profile] of [["delegated", "soc"], ["application", "batch"]] a
   });
 }
 
+// Regression: the invocation rewrite turned "outside mg-axi scope" into "outside <node> <script> scope".
+test("executable denial guidance keeps the product name in prose", () => {
+  const state = setupProfiles();
+  try {
+    const result = runCaCli(["entra", "conditional-access", "deleted-policy", "list", "--profile", "soc"], state, "delegated", true);
+    assert.equal(result.status, 1, result.stdout);
+    assert.ok(strings(record(decode(result.stdout)).help).includes("Deleted policies restore within 30 days; restore is a beta-only mutation outside mg-axi scope"), result.stdout);
+  } finally { teardownProfiles(state); }
+});
+
 test("delegated policy reads default to Policy.Read.All without extra scopes", async () => {
   const state = setupProfiles();
   try {

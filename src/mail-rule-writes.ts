@@ -7,7 +7,7 @@ import { mailText } from "./mail-output.js";
 import { mailWriteTargets, runMailWrites } from "./mail-write-runner.js";
 import type { MutationCoordinator, MutationDefinition } from "./mutations.js";
 import type { AnyProfile } from "./profiles.js";
-import { ACKNOWLEDGE_RISK_FLAG, acknowledgedDigests, checkRiskAcknowledged, type RiskFacts } from "./risk-acknowledgement.js";
+import { ACKNOWLEDGE_RISK_FLAG, riskAcknowledgement as acknowledgeRisk, type RiskFacts } from "./risk-acknowledgement.js";
 
 export const MAIL_RULE_WRITE_ALTERNATES: Readonly<Record<string, string>> = {
   "POST:/users/{user-id}/mailFolders/{mailFolder-id}/messageRules": "POST:/me/mailFolders/{mailFolder-id}/messageRules",
@@ -31,18 +31,28 @@ const actions: Record<string, (value: unknown) => boolean> = {
   markAsRead: boolean, markImportance: enumeration("low", "normal", "high"), stopProcessingRules: boolean,
   forwardTo: recipients, forwardAsAttachmentTo: recipients, redirectTo: recipients, permanentDelete: boolean,
 };
-// Risk facts per action: recipients as sorted lowercase addresses, permanentDelete as true.
+// Risk facts per action: recipients as sorted lower-case addresses, permanentDelete as true.
+// A recipient without an address, or a recipient action that is not a list, reads as "unknown".
+function recipientAddress(row: unknown): string {
+  const address = object(row) && object(row.emailAddress) ? row.emailAddress.address : undefined;
+  return typeof address === "string" && address ? address.toLowerCase() : "unknown";
+}
 function highRiskFacts(value: unknown): RiskFacts {
   if (!object(value)) return {};
   const facts: RiskFacts = {};
   for (const key of HIGH_RISK_ACTIONS) {
     const item = value[key];
     if (item === undefined || item === null || item === false || (Array.isArray(item) && item.length === 0)) continue;
-    facts[key] = Array.isArray(item)
-      ? item.map(row => object(row) && object(row.emailAddress) ? String(row.emailAddress.address ?? "").toLowerCase() : "unknown").sort()
-      : true;
+    facts[key] = key === "permanentDelete" ? item === true ? true : "unknown"
+      : Array.isArray(item) ? item.map(recipientAddress).sort() : ["unknown"];
   }
   return facts;
+}
+// The rule file as the digest sees it: recipients in the same form as Graph's,
+// so case and order compare alike. The file itself is sent as written.
+function digestPayload(payload: ObjectValue | undefined): unknown {
+  if (!payload || !object(payload.actions)) return payload;
+  return { ...payload, actions: { ...payload.actions, ...highRiskFacts(payload.actions) } };
 }
 function highRiskWarning(where: string, facts: RiskFacts): string {
   const listed = Object.entries(facts).map(([key, item]) => Array.isArray(item) ? `${key} ${item.join(" ")}` : key);
@@ -88,10 +98,10 @@ async function readRuleFile(path: string, creating: boolean, help: string): Prom
 }
 
 export async function writeMailRules(args: {
-  session: GraphSession; coordinator: MutationCoordinator; profile: AnyProfile;
+  session: GraphSession; coordinator: MutationCoordinator; profile: AnyProfile; profileName: string;
   flags: Record<string, string | boolean>; command: string; help: string;
 }): Promise<Record<string, unknown>> {
-  const { session, coordinator, profile, flags, command, help } = args;
+  const { session, coordinator, profile, profileName, flags, command, help } = args;
   const mailbox = String(flags.mailbox), creating = command === "mail rule create", deleting = command === "mail rule delete";
   validateMailbox(mailbox, help);
   if (!profile.enabledPacks.includes("mail")) throw new AxiError("Mail pack is not enabled", "POLICY_DENIED", [help]);
@@ -103,8 +113,8 @@ export async function writeMailRules(args: {
   const params: Record<string, string> = mailbox === "me" ? {} : { "user-id": mailbox };
   const scopes = profile.mode === "delegated" ? [MAIL_SETTINGS_SCOPE] : undefined;
   const warnings: string[] = [];
-  const execute = flags.execute === true;
-  const acknowledged = execute ? acknowledgedDigests(flags) : [];
+  const acknowledgement = acknowledgeRisk(profile, profileName, flags);
+  const execute = acknowledgement.execute;
   const digests = new Map<string, string>();
   const payloadRisk = highRiskFacts(payload?.actions);
   if (Object.keys(payloadRisk).length) warnings.push(highRiskWarning("The rule file sets", payloadRisk));
@@ -114,7 +124,7 @@ export async function writeMailRules(args: {
     if (deleting) return;
     const risk = Object.keys(payloadRisk).length || Object.keys(current).length ? { proposed: payloadRisk, current } : null;
     const summary = [Object.keys(payloadRisk).length ? highRiskWarning("The rule file sets", payloadRisk) : "", Object.keys(current).length ? highRiskWarning(`Rule ${id} currently has`, current) : ""].filter(Boolean).join(". ");
-    const digest = checkRiskAcknowledged({ execute, acknowledged, operation, target: `${mailbox}/${id}`, payload, risk, summary });
+    const digest = acknowledgement.check({ operation, target: `${mailbox}/${id}`, payload: digestPayload(payload), risk, summary });
     if (digest !== undefined) digests.set(id, digest);
   };
   const definition = (id: string): MutationDefinition => ({ operation, method: creating ? "POST" : deleting ? "DELETE" : "PATCH", version: "v1.0", effect: "disruptive", target: id,
@@ -142,7 +152,10 @@ export async function writeMailRules(args: {
   } }) });
   const output = mailText(flags.full === true);
   for (const row of result.results) {
-    for (const [key, value] of Object.entries(row)) if (typeof value === "string") row[key] = output.text(String(redactGraphValue(value)));
+    for (const [key, value] of Object.entries(row)) {
+      if (typeof value === "string") row[key] = output.text(String(redactGraphValue(value)));
+      else if (Array.isArray(value) && value.every(item => typeof item === "string")) row[key] = value.map(item => output.text(String(redactGraphValue(item))));
+    }
     if (object(row.preview)) for (const [key, value] of Object.entries(row.preview)) if (typeof value === "string") row.preview[key] = output.text(String(redactGraphValue(value)));
   }
   const riskAcknowledgement = [...digests.values()].join(",");

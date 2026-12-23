@@ -3,7 +3,7 @@ import type { GraphSession, SessionOperation } from "./graph-session.js";
 import { encodeGraphPathSegment, redactGraphValue, REDACTED } from "./graph-session.js";
 import type { MutationCoordinator } from "./mutations.js";
 import type { AnyProfile } from "./profiles.js";
-import { ACKNOWLEDGE_RISK_FLAG, acknowledgedDigests, checkRiskAcknowledged, type RiskFacts } from "./risk-acknowledgement.js";
+import { ACKNOWLEDGE_RISK_FLAG, riskAcknowledgement, type RiskFacts } from "./risk-acknowledgement.js";
 
 // WRITE-04 usage, reviewed fields, permissions and lockout requirements are
 // owned by README.md; shared execution gates are owned by docs/execution.md.
@@ -281,9 +281,13 @@ function showHint(policyId: string, profileName: string): string {
 
 // Lockout analysis must be available for any enforcement change. Elevated
 // and critical levels are risks the caller acknowledges with the preview digest.
+// The risk carries the policy's current enforcement fields too, so a changed
+// exclusion or grant control between preview and execute changes the digest
+// even when the level and findings stay the same.
 function lockoutRisk(
   payload: Partial<Record<CaPolicyWritableField, unknown>>,
   assessment: LockoutAssessment,
+  current: PolicyRecord,
 ): RiskFacts | null {
   if (!touchesEnforcement(payload)) return null;
   if (!assessment.available) {
@@ -293,7 +297,9 @@ function lockoutRisk(
       ["Read back the policy and retry only when its conditions, user scope and grant controls are verifiable"],
     );
   }
-  return assessment.level === "none" ? null : { lockout: assessment.level, findings: assessment.findings };
+  if (assessment.level === "none") return null;
+  const policy = Object.fromEntries(ENFORCEMENT_FIELDS.map(field => [field, Object.hasOwn(current, field) ? current[field] ?? null : null]));
+  return { lockout: assessment.level, findings: assessment.findings, policy };
 }
 
 export async function updateCaPolicy(args: {
@@ -318,10 +324,10 @@ export async function updateCaPolicy(args: {
   }
   const payload = parsePolicyUpdate(flags, help);
   const definition = caPolicyDefinition(policyId, payload);
-  const execute = flags.execute === true;
-  const acknowledged = execute ? acknowledgedDigests(flags) : [];
-  const checkRisk = (assessment: LockoutAssessment): string | undefined => checkRiskAcknowledged({
-    execute, acknowledged, operation: definition.operation, target: policyId, payload, risk: lockoutRisk(payload, assessment),
+  const acknowledgement = riskAcknowledgement(profile, profileName, flags);
+  const execute = acknowledgement.execute;
+  const checkRisk = (assessment: LockoutAssessment, policy: PolicyRecord): string | undefined => acknowledgement.check({
+    operation: definition.operation, target: policyId, payload, risk: lockoutRisk(payload, assessment, policy),
     summary: assessment.available ? assessment.findings.join(". ") : "",
   });
   // Gates first: preview refuses read-only, unscoped and beta-bound profiles
@@ -368,7 +374,7 @@ export async function updateCaPolicy(args: {
   };
   if (!execute) {
     const critical = assessment.available && assessment.level === "critical";
-    const digest = noop || !assessment.available ? undefined : checkRisk(assessment);
+    const digest = noop || !assessment.available ? undefined : checkRisk(assessment, current);
     return {
       preview,
       ...(digest !== undefined && assessment.available ? { warnings: assessment.findings, riskAcknowledgement: digest } : {}),
@@ -385,10 +391,10 @@ export async function updateCaPolicy(args: {
     };
   }
   if (noop) return { noop: true, policy: { id: current["id"] } };
-  checkRisk(assessment);
+  checkRisk(assessment, current);
   const readState = async (): Promise<PolicyRecord> => {
     const fresh = await readPolicy(session, profile, readOperation, policyId);
-    checkRisk(analyzeLockout(fresh, payload));
+    checkRisk(analyzeLockout(fresh, payload), fresh);
     return fresh;
   };
   const result = await coordinator.execute(definition, {

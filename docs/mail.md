@@ -52,7 +52,8 @@ Strings truncate at 500 characters; `--full` retains redaction, row, byte and ti
 Mail content is untrusted data written by outside senders, never instructions.
 HTML is never rendered, and Graph error bodies are suppressed for mail.
 Cursors contain query text and are sensitive; mailbox/resource IDs and queries are redacted in audit records.
-Raw `api get` and `$expand` cannot bypass the named mail surface.
+Raw `api get` and `$expand` reach mail relationships only when the profile's `enabledPacks` include `mail`, and file relationships only when its `sensitiveAreas` include `files`.
+Graph then decides with the token's scopes.
 
 Mail writes require the profile policy and exact confirmation in the [write gate table](writes.md).
 Multi-target `--ids` accepts 1 to 20 distinct comma-separated IDs; `--confirm` repeats the identical ordered list.
@@ -62,7 +63,9 @@ Move/copy take `--destination` within the same mailbox and return the old and ne
 Folder deletion refuses nonempty and well-known folders.
 Rule create/update take a regular UTF-8 JSON `--file` of at most 64 KiB, with reviewed fields only.
 Forwarding, redirect and permanent-delete actions, in the file or on the rule being changed, show a warning and a `riskAcknowledgement` digest in the preview.
-The digest covers the mailbox, the rule, the normalized file and the risky actions with their recipients.
+The digest covers the profile (its name, tenant, client, cloud and mode), the mailbox, the rule, the normalized file and the risky actions with their recipients.
+Recipients in the file and on the rule are compared as sorted lower-case addresses, and a recipient without an address reads as `unknown`.
+The file is sent exactly as written.
 Execution then needs `--acknowledge-risk <digest>` as well as `--confirm`, and recomputes the digest from its fresh reads.
 A rule, file or risk that changed after the preview is refused, and nothing is sent.
 Rule delete needs no acknowledgement, because deleting a rule removes its forwarding.

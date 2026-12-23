@@ -70,10 +70,10 @@ Review the preview and operation-specific permissions first:
 
 Conditional Access enforcement changes require a readable lockout analysis.
 An all-users block policy covering browser and modern clients on all apps or admin portals without recognized narrowing conditions is a critical lockout risk.
-An elevated or critical lockout risk previews a warning and a `riskAcknowledgement` digest over the policy, the normalized payload and the lockout findings.
+An elevated or critical lockout risk previews a warning and a `riskAcknowledgement` digest over the profile, the policy, the normalized payload, the lockout findings and the policy's current `state`, `conditions`, `grantControls` and `sessionControls`.
 Execution then needs `--acknowledge-risk <digest>`, after verifying emergency-access coverage.
 Graph and the caller's role decide the rest.
-Execution recomputes the digest from the fresh read, so a risk that appears or changes after the preview is refused with nothing sent, and the caller previews again.
+Execution recomputes the digest from the fresh read, so a risk or an enforced policy setting that appears or changes after the preview is refused with nothing sent, and the caller previews again.
 User, group and role exclusions or application filters alone cannot establish emergency-access protection.
 Disabled and report-only policies do not enforce access; display-name-only changes do not require lockout acknowledgement.
 See the [policy implementation](../src/entra-ca-policy-update.ts) for the precise static-analysis boundary.
@@ -81,9 +81,12 @@ See the [policy implementation](../src/entra-ca-policy-update.ts) for the precis
 ### Acknowledging a risk
 
 Mail rule create and update, Conditional Access update and group member add share one acknowledgement.
-When a risk exists, the preview prints `riskAcknowledgement`, a short digest over the operation, the target, the normalized payload and the risk facts.
+When a risk exists, the preview prints `riskAcknowledgement`, a short digest over the profile, the operation, the target, the normalized payload and the risk facts.
+The profile part is its name, tenant, client, cloud and mode, so a digest from another tenant or profile is refused.
+The digest is 16 lower-case hexadecimal characters, comma-separated for several targets, and any other value is refused before a read.
 The risk facts are forwarding and redirect recipients and permanentDelete for rules, the lockout level and findings for policies, and a role-assignable or undescribed group for member add.
 Execution recomputes the digest from its fresh reads and refuses, with nothing sent, when a risk exists and `--acknowledge-risk` is missing or differs.
+The refusal says what changed and how to preview again.
 A call with no risk needs only `--confirm`.
 
 Execution journals intent durably before sending and records its outcome.

@@ -338,7 +338,7 @@ export function skillDocument(): string {
     "`rule create/update --file rule.json` accepts a regular UTF-8 JSON file of at most 64 KiB.",
     "Reviewed fields are displayName, sequence, isEnabled, conditions, exceptions and actions; create requires all except exceptions, while update accepts partial fields.",
     "Unknown fields are refused. Forwarding, redirect and permanentDelete actions, in the file or on the current rule, preview a warning and a riskAcknowledgement digest.",
-    "Execution with such a risk needs `--acknowledge-risk <digest>`, recomputed from the fresh reads, so a rule, file or risk that changed after the preview is refused with nothing sent.",
+    "Execution with such a risk needs `--acknowledge-risk <digest>`, recomputed from the fresh reads, so a profile, rule, file or risk that changed after the preview is refused with nothing sent.",
     "Delete needs no acknowledgement, because deleting a rule removes its forwarding. Read-only rules cannot be updated or deleted.",
     "Safe actions include assignCategories, copyToFolder, moveToFolder, delete (moves to Deleted Items), markAsRead, markImportance and stopProcessingRules.",
     "Rule create confirms the file displayName; update/delete confirm the identical ordered `--ids` list.",

@@ -66,17 +66,17 @@ function fixture({ group = plainGroup, user = json(200, { id: uid }), members = 
   const postRequests: MutationTransportRequest[] = [];
   const credentialCalls: unknown[][] = [];
   let userReads = 0;
-  const credential = <T extends object>(account: T) => ({
-    token: "opaque-fixture-secret", expiresAt: Date.now() + 3_600_000, tenantId: tenant, clientId: client, ...account,
+  const credential = <T extends object>(account: T, profile?: { tenantId: string; clientId: string }) => ({
+    token: "opaque-fixture-secret", expiresAt: Date.now() + 3_600_000, tenantId: profile?.tenantId ?? tenant, clientId: profile?.clientId ?? client, ...account,
   });
   const delegated = new DelegatedAuth(delegatedProvider({
     storage: "session-only",
     login: async () => credential({ accountId: "synthetic-account" }),
-    silent: async (...args) => { credentialCalls.push(["silent", ...args]); return credential({ accountId: "synthetic-account" }); },
+    silent: async (...args) => { credentialCalls.push(["silent", ...args]); return credential({ accountId: "synthetic-account" }, args[0]); },
   }));
   const application = new ApplicationAuth({
     storage: "session-only",
-    acquire: async (...args) => { credentialCalls.push(["acquire", ...args]); return credential({}); },
+    acquire: async (...args) => { credentialCalls.push(["acquire", ...args]); return credential({}, args[0]); },
   });
   const get: GraphTransport = async request => {
     getRequests.push(request);
@@ -98,10 +98,10 @@ function fixture({ group = plainGroup, user = json(200, { id: uid }), members = 
     return post ?? { status: 204, headers: {}, body: "" };
   };
   const session = new GraphSession({ delegated, application, transport: get });
-  const run = (flags: Parameters<typeof addGroupMember>[0]["flags"], profile: AnyProfile = enabledDelegated) => addGroupMember({
+  const run = (flags: Parameters<typeof addGroupMember>[0]["flags"], profile: AnyProfile = enabledDelegated, profileName = "soc") => addGroupMember({
     session, profile, delegated, application, transport,
     flags: { group: gid, user: uid, ...flags },
-    profileName: "soc", help: "mg-axi entra group member add --help",
+    profileName, help: "mg-axi entra group member add --help",
     journalPath, clock: () => NOW,
   });
   return { dir, journalPath, getRequests, postRequests, credentialCalls, delegated, application, session, getSend: get, postSend: transport, run };
@@ -383,6 +383,27 @@ test("a group that became role-assignable after a clean preview gets no member",
   const f = fixture({ group: { ...plainGroup, isAssignableToRole: true } });
   await assert.rejects(f.run({ execute: true, confirm: gid }), { code: "RISK_ACK_REQUIRED" });
   assert.equal(f.postRequests.length, 0);
+});
+
+for (const [name, profile, profileName] of [
+  ["tenant", { ...enabledDelegated, tenantId: "33333333-3333-4333-8333-333333333333" }, "soc"],
+  ["client", { ...enabledDelegated, clientId: "44444444-4444-4444-8444-444444444444" }, "soc"],
+  ["mode", enabledApp, "soc"],
+  ["profile name", enabledDelegated, "soc-second"],
+] as const) test(`a digest from a preview on another ${name} is refused and nothing is sent`, async () => {
+  const f = fixture({ group: { ...plainGroup, isAssignableToRole: true } });
+  const digest = digestOf(await f.run({}));
+  await assert.rejects(f.run({ execute: true, confirm: gid, "acknowledge-risk": digest }, profile as AnyProfile, profileName),
+    { code: "RISK_ACK_MISMATCH", message: /Nothing was sent/ });
+  assert.equal(f.postRequests.length, 0);
+});
+
+test("a malformed --acknowledge-risk digest is refused before any read", async () => {
+  for (const digest of ["ABCDEF0123456789", "abc", "0123456789abcdef0", "0123456789abcdeg", "0123456789abcdef,"]) {
+    const f = fixture({ group: { ...plainGroup, isAssignableToRole: true } });
+    await assert.rejects(f.run({ execute: true, confirm: gid, "acknowledge-risk": digest }), { code: "VALIDATION_ERROR", message: /16 lower-case hexadecimal/ });
+    assert.equal(f.getRequests.length, 0);
+  }
 });
 
 test("a digest from another group's preview does not acknowledge this group", async () => {

@@ -22,7 +22,8 @@ Skills and hooks are independent discovery options and grant no permissions.
 The hook installer rejects temporary, linked-worktree and validation-build targets.
 The hook installer never creates, reads or edits `~/.codex/config.toml`.
 Codex 0.124.0 and later run hooks by default.
-Only someone who turned hooks off needs to act: set `hooks = true` under `[features]` in that file, or `codex_hooks = true` on Codex 0.124.0 to 0.128.0.
+Only someone who turned hooks off needs to act: set `hooks = true` under `[features]` in that file.
+On Codex 0.124.0 to 0.128.0 the setting is named `codex_hooks`.
 Earlier mg-axi versions set `hooks = true` in its `[features]` table, and that setting stays until you remove it.
 
 There is no CLI hook-uninstall command.

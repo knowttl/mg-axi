@@ -4,7 +4,7 @@ import { DelegatedAuth } from "./auth.js";
 import { GraphSession, resolveSessionOperation } from "./graph-session.js";
 import { createMutationCoordinator, mutationGraphFault, mutationHttpStatus, type MutationTransport } from "./mutations.js";
 import type { AnyProfile } from "./profiles.js";
-import { ACKNOWLEDGE_RISK_FLAG, acknowledgedDigests, checkRiskAcknowledged } from "./risk-acknowledgement.js";
+import { ACKNOWLEDGE_RISK_FLAG, riskAcknowledgement } from "./risk-acknowledgement.js";
 
 // WRITE-01: the first named mutation, `mg-axi entra group member add`, behind
 // the WRITE-00 coordinator. One user joins one group through
@@ -198,8 +198,7 @@ export async function addGroupMember(args: {
   // as a duplicate no-op instead of a failure.
   let roleAssignable = false as RoleAssignable;
   let digest: string | undefined;
-  const execute = flags.execute === true;
-  const acknowledged = execute ? acknowledgedDigests(flags) : [];
+  const acknowledgement = riskAcknowledgement(profile, profileName, flags);
   const readState = async (): Promise<MembershipState> => {
     const group = await session.execute({
       profile,
@@ -210,8 +209,8 @@ export async function addGroupMember(args: {
     });
     const writable = assertGroupWritable(group, groupId);
     roleAssignable = writable.roleAssignable;
-    digest = checkRiskAcknowledged({
-      execute, acknowledged, operation: GROUP_MEMBER_ADD_OPERATION, target: groupId,
+    digest = acknowledgement.check({
+      operation: GROUP_MEMBER_ADD_OPERATION, target: groupId,
       payload: { user: userId.toLowerCase() }, risk: roleAssignable === false ? null : { roleAssignable },
       summary: roleAssignable === true ? ROLE_ASSIGNABLE_WARNING : ROLE_UNKNOWN_WARNING,
     });

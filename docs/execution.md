@@ -69,7 +69,9 @@ The cursor restores omitted query entries and the consistency level; conflicting
 Before returning buffered rows or fetching more pages, the session reacquires credentials and checks the original delegated account or application identity; a refreshed token for the same identity is accepted.
 [Advanced query](https://learn.microsoft.com/en-us/graph/aad-advanced-queries) support differs per endpoint; declare supported combinations and required eventual-consistency headers.
 The session requires `consistencyLevel: "eventual"` for `$search` or `$count=true`, preserving `ConsistencyLevel` across pages, redirects and cursor resumes.
-`$expand` accepts explicit relationship paths without nested query options, rejects sensitive relationships, and cannot accompany `$search` or `$count=true`.
+`$expand` accepts explicit relationship paths without nested query options, and cannot accompany `$search` or `$count=true`.
+It reaches mail relationships only when the profile's `enabledPacks` include `mail`, and file relationships only when its `sensitiveAreas` include `files`.
+Graph then decides with the token's scopes.
 The shared query allowlist is defined in [the session implementation](../src/graph-session.ts); it does not establish endpoint-specific support.
 [Throttling guidance](https://learn.microsoft.com/en-us/graph/throttling) requires respecting Retry-After and bounded backoff where absent.
 Safe reads can retry within deadline; exhausted budget reports the cause and completeness.

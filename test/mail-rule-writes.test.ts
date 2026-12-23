@@ -33,11 +33,13 @@ function fixture(t: TestContext, action: string, options: {
     profile.enabledPacks = ["mail"];
     profile.writes = { allowWrites: true, operations: ["mail.rule.create", "mail.rule.update", "mail.rule.delete"] };
   }
+  configuration.profiles["soc-second"] = structuredClone(configuration.profiles.soc!);
+  configuration.profiles["soc-other-tenant"] = Object.assign(structuredClone(configuration.profiles.soc!), { tenantId: "33333333-3333-4333-8333-333333333333" });
   writeFileSync(config, JSON.stringify(configuration));
   const reads: TransportRequest[] = [], writes: MutationTransportRequest[] = [], credentials: { profile: CredentialArgs[0]; scopes: CredentialArgs[1] }[] = [];
   const auth: CredentialStub = { credential: async (profile, scopes) => {
     credentials.push({ profile, scopes });
-    return { token: "opaque-fixture-token", tenantId: tenant, clientId: client, accountId: "fixture", username: mailbox };
+    return { token: "opaque-fixture-token", tenantId: profile.tenantId, clientId: profile.clientId, accountId: "fixture", username: mailbox };
   } };
   const confirm = action === "create" ? "Reviewed" : "Rule+ID=,Other+ID=";
   const run = (extra: readonly string[] = [], profile = "soc", target = "me", ids = "Rule+ID=,Other+ID=") => executeArgv([
@@ -187,6 +189,50 @@ test("create refuses a rule file swapped for one with the same name after the pr
   writeFileSync(f.file, JSON.stringify({ ...rule, actions: forwardTo("another@contoso.example") }));
   const result = record(await f.run(["--execute", "--confirm", f.confirm, ...ack(preview)]));
   assert.equal(records(result.results)[0]!.code, "RISK_ACK_MISMATCH"); assert.equal(f.writes.length, 0);
+});
+for (const [where, profile] of [["tenant", "soc-other-tenant"], ["profile", "soc-second"]] as const) test(`create refuses a digest from a preview on another ${where} and sends nothing`, async t => {
+  const f = fixture(t, "create", { payload: { ...rule, actions: forwardTo("external@contoso.example") } });
+  const preview = record(await f.run());
+  const result = record(await f.run(["--execute", "--confirm", f.confirm, ...ack(preview)], profile));
+  assert.equal(records(result.results)[0]!.code, "RISK_ACK_MISMATCH"); assert.equal(f.writes.length, 0);
+  assert.equal(f.journal().filter(row => row.kind === "intent").length, 0);
+});
+test("risk refusals keep their own guidance and suggestions", async t => {
+  const f = fixture(t, "create", { payload: { ...rule, actions: forwardTo("external@contoso.example") } });
+  const preview = record(await f.run());
+  for (const [extra, code] of [[[], "RISK_ACK_REQUIRED"], [["--acknowledge-risk", "0123456789abcdef"], "RISK_ACK_MISMATCH"]] as const) {
+    const row = records(record(await f.run(["--execute", "--confirm", f.confirm, ...extra])).results)[0]!;
+    assert.equal(row.code, code);
+    assert.match(String(row.guidance), code === "RISK_ACK_REQUIRED" ? /needs --acknowledge-risk with the preview digest/ : /does not match the current risk/);
+    assert.match(String(row.guidance), /Nothing was sent/);
+    assert.doesNotMatch(String(row.guidance), /never replay/);
+    assert.deepEqual(row.suggestions, ["Preview again without --execute on this profile, check the warnings, and repeat --execute with the riskAcknowledgement value it prints"]);
+  }
+  assert.equal(f.writes.length, 0); assert.ok(preview.riskAcknowledgement);
+});
+test("a malformed --acknowledge-risk digest is refused before any read", async t => {
+  const f = fixture(t, "create", { payload: { ...rule, actions: forwardTo("external@contoso.example") } });
+  await assert.rejects(f.run(["--execute", "--confirm", f.confirm, "--acknowledge-risk", "0123456789ABCDEF"]), { code: "VALIDATION_ERROR", message: /16 lower-case hexadecimal/ });
+  assert.equal(f.reads.length, 0); assert.equal(f.writes.length, 0);
+});
+for (const [name, actions] of [
+  ["a recipient without an address", { forwardTo: [{ emailAddress: { name: "No address" } }] }],
+  ["a forwardTo that is not a list", { forwardTo: { emailAddress: { address: "external@contoso.example" } } }],
+] as const) test(`update warns of ${name} on the current rule as unknown`, async t => {
+  const f = fixture(t, "update", { read: id => response({ id, isReadOnly: false, actions }) });
+  const preview = record(await f.run([], "soc", "me", "Rule+ID="));
+  assert.ok((preview.warnings as string[]).some(line => line.includes("currently has forwardTo unknown")));
+  assert.match(String(preview.riskAcknowledgement), /^[0-9a-f]{16}$/);
+});
+test("the digest compares file recipients to Graph's in one form and the file is sent as written", async t => {
+  const written = { isEnabled: true, actions: { forwardTo: [{ emailAddress: { address: "Zed@Contoso.example" } }, { emailAddress: { address: "abe@contoso.example" } }] } };
+  const tidy = { isEnabled: true, actions: { forwardTo: [{ emailAddress: { address: "abe@contoso.example" } }, { emailAddress: { address: "zed@contoso.example" } }] } };
+  const f = fixture(t, "update", { payload: tidy, read: id => response({ id, isReadOnly: false, actions: {} }) });
+  const preview = record(await f.run([], "soc", "me", "Rule+ID="));
+  writeFileSync(f.file, JSON.stringify(written));
+  const result = record(await f.run(["--execute", "--confirm", "Rule+ID=", ...ack(preview)], "soc", "me", "Rule+ID="));
+  assert.equal(records(result.results)[0]!.status, "success");
+  assert.deepEqual(JSON.parse(f.writes[0]!.body!), written);
 });
 test("update of rules that already forward warns and sends with the preview digests", async t => {
   const f = fixture(t, "update", { read: id => response({ id, isReadOnly: false, actions: forwardTo("external@contoso.example") }) });

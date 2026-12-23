@@ -835,6 +835,63 @@ test("application mode uses the .default audience and succeeds", async () => {
   } finally { teardown(state); }
 });
 
+const otherTenant = "33333333-3333-4333-8333-333333333333";
+for (const [name, other, otherTenantId] of [["tenant", "soc-other-tenant", otherTenant], ["profile", "soc-second", tenant]] as const) {
+  test(`a digest from a preview on another ${name} is refused and nothing is sent`, async () => {
+    const state = setupProfiles();
+    try {
+      new Profiles().create(other, otherTenantId, client, "commercial", false);
+      enableWrites(state.dir);
+      enableWrites(state.dir, other);
+      const policy = allUsersPolicy({ state: "enabledForReportingButNotEnforced" });
+      const preview = await executeArgv(updateArgs(["--state", "enabled"]), fixture({ reads: [policy] }).overrides);
+      const f = fixture({ reads: [policy] });
+      const args = ["entra", "conditional-access", "policy", "update", "--id", policyId, "--profile", other, "--state", "enabled", "--execute", "--confirm", policyId, ...ack(preview)];
+      await assert.rejects(executeArgv(args, f.overrides), { code: "RISK_ACK_MISMATCH", message: /Nothing was sent/ });
+      assert.equal(f.mutRequests.length, 0);
+    } finally { teardown(state); }
+  });
+}
+
+for (const [name, change] of [
+  ["the break-glass user is removed from excludeUsers", (policy: ReturnType<typeof allUsersPolicy>) => ({ ...policy, conditions: { ...policy.conditions, users: { ...policy.conditions.users, excludeUsers: [] } } })],
+  ["mfa changes to block", (policy: ReturnType<typeof allUsersPolicy>) => ({ ...policy, grantControls: { operator: "OR", builtInControls: ["block"] } })],
+] as const) {
+  for (const readIndex of [0, 1, 2] as const) test(`execute read ${readIndex} refuses the acknowledged digest when ${name}`, async () => {
+    const state = setupProfiles();
+    try {
+      enableWrites(state.dir);
+      const scoped = allUsersPolicy({
+        state: "disabled",
+        conditions: { ...allUsersPolicy().conditions, clientAppTypes: ["exchangeActiveSync", "other"],
+          users: { includeUsers: ["All"], excludeUsers: ["99999999-9999-4999-8999-999999999999"], excludeGroups: [] } },
+      });
+      const preview = await executeArgv(updateArgs(["--state", "enabled"]), fixture({ reads: [scoped] }).overrides);
+      const reads: unknown[] = [scoped, scoped, scoped];
+      reads[readIndex] = change(scoped);
+      const changed = await executeArgv(updateArgs(["--state", "enabled"]), fixture({ reads: [change(scoped)] }).overrides);
+      assert.deepEqual(record(record(changed).preview).lockout, record(record(preview).preview).lockout, "the lockout level and findings alone do not change");
+      const f = fixture({ reads });
+      await assert.rejects(executeArgv(updateArgs(["--state", "enabled", "--execute", "--confirm", policyId, ...ack(preview)]), f.overrides),
+        { code: "RISK_ACK_MISMATCH", message: /Nothing was sent/ });
+      assert.equal(f.mutRequests.length, 0);
+    } finally { teardown(state); }
+  });
+}
+
+test("a malformed --acknowledge-risk digest is refused before any read", async () => {
+  const state = setupProfiles();
+  try {
+    enableWrites(state.dir);
+    for (const digest of ["ABCDEF0123456789", "abc", "0123456789abcdef0", "0123456789abcdeg", "0123456789abcdef,"]) {
+      const f = fixture();
+      await assert.rejects(executeArgv(updateArgs(["--state", "enabled", "--execute", "--confirm", policyId, "--acknowledge-risk", digest]), f.overrides),
+        { code: "VALIDATION_ERROR", message: /16 lower-case hexadecimal/ });
+      assert.equal(f.readRequests.length, 0);
+    }
+  } finally { teardown(state); }
+});
+
 test("generated records name the policy update", async () => {
   assert.ok(skillCommandTable().includes("`mg-axi entra conditional-access policy update` | native | write |"));
   const coverage = capabilityDocument();

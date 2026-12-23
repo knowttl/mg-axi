@@ -1,8 +1,8 @@
 import { encode } from "@toon-format/toon";
-import { existsSync, realpathSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative, isAbsolute, sep } from "node:path";
-import { AxiError, installSessionStartHooks, runAxiCli } from "axi-sdk-js";
+import { AxiError, installSessionStartHooks, runAxiCli, type InstallSessionStartHooksOptions } from "axi-sdk-js";
 import { LEAVES, home, groupHelp, leafHelp, operationFor, resolveCommand, DESCRIPTION, TOP_LEVEL_HELP } from "./catalogue.js";
 import { VERSION } from "./version.js";
 import { Profiles } from "./profiles.js";
@@ -124,21 +124,64 @@ function runSetupHooks(): Record<string, unknown> {
       "Install @knowttl/mg-axi globally, then run mg-axi setup hooks from that installation",
     ]);
   }
-  const failures: string[] = [];
-  installSessionStartHooks({
+  const failures = installHooksWithoutCodexConfig(homedir(), {
     marker: "mg-axi-hook",
     execPath: target,
     binaryNames: ["mg-axi-hook"],
     distEntrypoints: ["dist/bin/mg-axi-hook.js"],
-    onError: (message) => { failures.push(message); },
   });
   if (failures.length > 0) {
     throw new AxiError("Failed to install mg-axi agent hooks", "HOOK_INSTALL_FAILED", failures);
   }
   return {
     hooks: { status: "installed", integrations: "Claude Code, Codex, OpenCode" },
-    help: ["Restart your agent session to receive mg-axi ambient context"],
+    help: [
+      "Restart your agent session to receive mg-axi ambient context",
+      "mg-axi does not edit ~/.codex/config.toml, so Codex skips the hook if that file sets features.hooks = false",
+    ],
   };
+}
+
+// The SDK installer also edits ~/.codex/config.toml and has no option to skip
+// it. Run it against a private staging home seeded with the files it manages,
+// then copy back only those files. The staged config.toml is discarded.
+function installHooksWithoutCodexConfig(home: string, options: Omit<InstallSessionStartHooksOptions, "homeDir" | "onError">): string[] {
+  const managed = [
+    join(".claude", "settings.json"),
+    join(".codex", "hooks.json"),
+    join(".config", "opencode", "plugins", "axi-mg-axi-hook.js"),
+  ];
+  const staging = mkdtempSync(join(tmpdir(), "mg-axi-hooks-"));
+  const failures: string[] = [];
+  try {
+    const originals = managed.map(path => existsSync(join(home, path)) ? readFileSync(join(home, path)) : undefined);
+    managed.forEach((path, index) => {
+      const original = originals[index];
+      if (original === undefined) return;
+      mkdirSync(dirname(join(staging, path)), { recursive: true });
+      writeFileSync(join(staging, path), original);
+    });
+    installSessionStartHooks({ ...options, homeDir: staging, onError: (message) => { failures.push(message.replaceAll(staging, home)); } });
+    if (failures.length > 0) return failures;
+    managed.forEach((path, index) => {
+      const staged = readFileSync(join(staging, path));
+      const original = originals[index];
+      if (original !== undefined && staged.equals(original)) return;
+      const destination = join(home, path);
+      const current = existsSync(destination) ? readFileSync(destination) : undefined;
+      if (current === undefined ? original !== undefined : original === undefined || !current.equals(original)) {
+        failures.push(`${destination}: changed during installation; run mg-axi setup hooks again`);
+        return;
+      }
+      mkdirSync(dirname(destination), { recursive: true });
+      writeFileSync(destination, staged);
+    });
+    return failures;
+  } catch (error) {
+    return [...failures, error instanceof Error ? error.message.replaceAll(staging, home) : String(error)];
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
 }
 
 // Test seam over true external boundaries only: the packaged dispatch stays

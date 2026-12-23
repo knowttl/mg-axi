@@ -5,9 +5,9 @@ import { record, records } from "./fixtures/typed.ts";
 // proves the hook stays local even with configured profiles.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { decode } from "@toon-format/toon";
@@ -220,6 +220,66 @@ test("setup hooks installs stable SessionStart entries idempotently", () => {
       { encoding: "utf8", input: "", timeout: 30000, env });
     assert.equal(second.status, 0);
     assert.deepEqual(paths.map(path => readFileSync(path, "utf8")), before);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+const codexConfigs: Record<string, string> = {
+  standard: "model = \"example\"\n\n[features]\nother = true\n",
+  dotted: "features.other = true\n",
+  inline: "features = { other = true }\n",
+  "explicit false": "[features]\nhooks = false\n",
+  "invalid TOML": "[features\nhooks = = true\n",
+};
+
+for (const [name, content] of [["absent", undefined], ...Object.entries(codexConfigs), ["read-only", codexConfigs.standard]] as const) {
+  test(`setup hooks leaves a ${name} Codex config.toml untouched`, () => {
+    const { dir, config } = home();
+    try {
+      const configToml = join(dir, ".codex", "config.toml");
+      const claudeSettings = join(dir, ".claude", "settings.json");
+      mkdirSync(join(dir, ".claude"), { recursive: true });
+      writeFileSync(claudeSettings, "{\"theme\": \"dark\"}\n");
+      if (content !== undefined) {
+        mkdirSync(join(dir, ".codex"), { recursive: true });
+        writeFileSync(configToml, content);
+        if (name === "read-only") chmodSync(configToml, 0o444);
+      }
+      const linkedBin = join(dir, "mg-axi");
+      symlinkSync(bin, linkedBin);
+      const args = ["--import", pathToFileURL(resolve("test/fixtures/stable-hook-path.ts")).href, linkedBin, "setup", "hooks"];
+      const env = baseEnv(dir, config);
+      const first = spawnSync(process.execPath, args, { encoding: "utf8", input: "", timeout: 30000, env });
+      assert.equal(first.status, 0, first.stdout + first.stderr);
+      if (content === undefined) assert.ok(!existsSync(configToml));
+      else assert.equal(readFileSync(configToml, "utf8"), content);
+      assert.equal(JSON.parse(readFileSync(claudeSettings, "utf8")).theme, "dark");
+      assert.match(first.stdout, /does not edit ~\/\.codex\/config\.toml/);
+      const files = [claudeSettings, join(dir, ".codex", "hooks.json"), join(dir, ".config", "opencode", "plugins", "axi-mg-axi-hook.js")];
+      const before = files.map(path => readFileSync(path, "utf8"));
+      const second = spawnSync(process.execPath, args, { encoding: "utf8", input: "", timeout: 30000, env });
+      assert.equal(second.status, 0, second.stdout + second.stderr);
+      assert.deepEqual(files.map(path => readFileSync(path, "utf8")), before);
+      if (content === undefined) assert.ok(!existsSync(configToml));
+      else assert.equal(readFileSync(configToml, "utf8"), content);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+}
+
+test("setup hooks still refuses an unmanaged OpenCode plugin", () => {
+  const { dir, config } = home();
+  try {
+    const plugin = join(dir, ".config", "opencode", "plugins", "axi-mg-axi-hook.js");
+    mkdirSync(dirname(plugin), { recursive: true });
+    writeFileSync(plugin, "// hand-written\n");
+    const linkedBin = join(dir, "mg-axi");
+    symlinkSync(bin, linkedBin);
+    const result = spawnSync(process.execPath, ["--import", pathToFileURL(resolve("test/fixtures/stable-hook-path.ts")).href, linkedBin, "setup", "hooks"],
+      { encoding: "utf8", input: "", timeout: 30000, env: baseEnv(dir, config) });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /HOOK_INSTALL_FAILED/);
+    assert.ok(result.stdout.includes(`${plugin}: refusing to overwrite unmanaged OpenCode plugin`), result.stdout);
+    assert.ok(!result.stdout.includes(tmpdir()) || result.stdout.includes(dir), result.stdout);
+    assert.equal(readFileSync(plugin, "utf8"), "// hand-written\n");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

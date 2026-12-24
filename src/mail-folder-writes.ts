@@ -53,7 +53,7 @@ export async function writeMailFolders(args: {
     }
   }
   const payload = deleting ? undefined : category ? { displayName: name, color: String(flags.color) } : { displayName: name };
-  const result = await runMailWrites({ ids, coordinator, definition, includeNewId: !deleting, prepare: async id => {
+  const result = await runMailWrites({ profile, ids, coordinator, definition, includeNewId: !deleting, prepare: async id => {
     const readState = async () => {
       if (deleting) {
         const folder = await readFolder(id, true);

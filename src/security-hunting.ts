@@ -1,8 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { AxiError } from "axi-sdk-js";
+import { readOnlyPipeline } from "./hunting-grammar.js";
 import { assertNoManagementCommand, validateSyntax } from "./kql.js";
 import type { GraphSession } from "./graph-session.js";
-import type { AnyProfile } from "./profiles.js";
+import { forRun, type AnyProfile } from "./profiles.js";
 import { cutBeforeMark } from "./redact.js";
 
 export const HUNTING_OPERATION = "v1.0:POST:/security/microsoft.graph.security.runHuntingQuery";
@@ -35,21 +36,33 @@ export function huntingServerError(body: string | undefined): AxiError | undefin
 // Microsoft documents runHuntingQuery as a read needing only ThreatHunting.Read.All,
 // so the query goes as written and Defender decides what it may run. Only a
 // management command, the size, the time window and the appended row cap are checked here.
-export async function huntingRequest(query: string, timespan: string, limit: number): Promise<{ Query: string; Timespan: string }> {
+// A hosted run keeps the 0.1 read-only grammar and sends only the text that grammar returns.
+export async function huntingRequest(profile: AnyProfile, query: string, timespan: string, limit: number): Promise<{ Query: string; Timespan: string }> {
   if (!Number.isInteger(limit) || limit < 1 || limit > 10_000) invalid("--limit must be between 1 and 10000");
   const duration = /^(?:P(\d+)D|PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)$/.exec(timespan);
   const seconds = duration ? Number(duration[1] ?? 0) * 86400 + Number(duration[2] ?? 0) * 3600 + Number(duration[3] ?? 0) * 60 + Number(duration[4] ?? 0) : 0;
   if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 30 * 86400) invalid("--timespan must be an ISO duration of 1 second to 30 days (for example P1D or PT6H)");
-  if (!query.trim() || Buffer.byteLength(query, "utf8") > 100_000) invalid("KQL file must contain 1-100000 bytes of KQL");
+  if (!query.trim() || Buffer.byteLength(query, "utf8") > 100_000) invalid(`KQL file must contain 1-100000 bytes of ${forRun(profile, { hosted: "one read-only table pipeline", standalone: "KQL" })}`);
+  const checked = await forRun(profile, { hosted: hostedQuery, standalone: queryAsWritten })(query, limit + 1);
+  return { Query: checked, Timespan: timespan };
+}
+
+async function hostedQuery(query: string, rows: number): Promise<string> {
+  await validateSyntax(query);
+  // Use a fresh line so the appended cap cannot be swallowed.
+  return `${readOnlyPipeline(query, [HELP])}\n| take ${rows}`;
+}
+
+async function queryAsWritten(query: string, rows: number): Promise<string> {
   await assertNoManagementCommand(query, [HELP]);
   await validateSyntax(query);
-  const capped = `${query.replace(/[\s;]+$/, "")}\n| take ${limit + 1}`;
+  const capped = `${query.replace(/[\s;]+$/, "")}\n| take ${rows}`;
   try {
     await validateSyntax(capped);
   } catch {
     invalid("The row cap cannot be appended to this query: end it with one tabular expression, with no trailing statement or open comment");
   }
-  return { Query: capped, Timespan: timespan };
+  return capped;
 }
 
 export async function queryHunting(session: GraphSession, flags: Record<string, string | boolean>, profile: AnyProfile): Promise<Record<string, unknown>> {

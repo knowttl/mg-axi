@@ -54,10 +54,23 @@ Artium sets `MG_AXI_HOSTED=1` on every run it hosts, and that variable is the on
 In a hosted run an absent setting keeps the 0.1 defaults: Entra only, no sensitive areas, no beta, no `$batch`, named writes off, and raw writes gated only by `MG_AXI_READ_ONLY`.
 A hosted `writes` setting that names `allowWrites` without an `operations` list fails closed as an invalid profile.
 While `showSecrets` is absent, a hosted run prints exactly what 0.1 printed, without the `secretsHidden` line, and sends the secret-returning requests 0.1 sent with their answers hidden.
-The exceptions are the outcome of a write Graph refuses or fails, which says whether anything was changed or sent, and mg-axi's own credentials, which are always hidden.
+The exception is mg-axi's own credentials, which are always hidden.
 A hosted `"showSecrets": false` hides secret values and refuses secret-returning requests as outside Artium, and `true` shows them.
 
 Old `credentialRef` objects and SHA-1 `thumbprint` fields are rejected; update them to the flattened fields and 64-hex-digit `thumbprintSha256` after moving a legacy file.
+
+### Hosted rules
+
+A hosted run keeps the 0.1 rules for what a call may do, and no profile setting changes them:
+
+- Hunting accepts one read-only table pipeline from the 0.1 list of tables, operators and functions, and sends the checked text with each `//` comment replaced by a space.
+  Multi-line string literals (`~~~`) and U+2028 or U+2029 outside quoted strings are also refused, which 0.1 did not do.
+- The 0.1 `$expand` check refuses mail and file relationships in a query, a raw `$batch`, a cursor and a next link.
+- A delegated profile reaches only the signed-in user's own mailbox, and `.Shared` mail scopes are refused.
+- A Conditional Access update with an elevated lockout risk needs `--acknowledge-lockout-risk`, and one with a full-lockout risk is refused.
+- Role-assignable groups and groups whose role state Graph does not return are refused by `entra group member add`.
+- Mail rule files cannot forward, redirect or permanently delete, a rule that does so cannot be updated, and a rule Graph returns without actions cannot be deleted.
+- `--acknowledge-risk` does not exist, and the help shows the 0.1 text.
 
 ### Delegated credential storage
 

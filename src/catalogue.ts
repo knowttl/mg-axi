@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { resolve, sep } from "node:path";
 import { AxiError } from "axi-sdk-js";
 import { findOperation } from "./runtime-index.js";
-import { hostedByArtium } from "./profiles.js";
+import { hostedByArtium, type RunRule } from "./profiles.js";
 
 // Use INV-01 identities and evidence directly; discovery never grants access.
 const schema = JSON.parse(readFileSync(new URL("../inventory/schema.json", import.meta.url), "utf8"));
@@ -11,7 +11,8 @@ export const API_VERSIONS: string[] = schema.$defs.version.enum;
 // A hosted run prints the 0.1 help wherever the new text would not hold there. An invalid
 // MG_AXI_HOSTED fails when the command starts, so help never decides on it.
 const HOSTED = (() => { try { return hostedByArtium(); } catch { return false; } })();
-const hostedText = (main: string, current: string) => HOSTED ? main : current;
+const inRun = <T>(rule: RunRule<T>): T => HOSTED ? rule.hosted : rule.standalone;
+export const hostedText = (hosted: string, standalone: string): string => inRun({ hosted, standalone });
 const MAIL_PACK = hostedText("opt-in mail pack", "mail pack");
 export const DESCRIPTION = hostedText("Inspect Microsoft Graph capabilities; named writes are opt-in and raw api writes are open",
   "Inspect Microsoft Graph capabilities. Reads and writes follow the identity's Graph permissions, named writes preview first and raw api writes are sent directly");
@@ -636,13 +637,14 @@ export const LEAVES: Leaf[] = [
     cursor: groupRead.cursor,
     scopes: groupRead.scopes,
   }, examples: ["mg-axi entra group member-of list --group <group-id> --profile soc", "mg-axi entra group member-of list --group <group-id> --transitive --profile soc"] },
-  { path: "entra group member add", description: "Add one user to a security or Microsoft 365 group (WRITE-01). User members need D/A GroupMember.ReadWrite.All; delegated callers additionally need a groups role such as Groups Administrator. A role-assignable group, or one Graph does not describe, previews a warning and needs --acknowledge-risk with the preview digest. Graph also requires RoleManagement.ReadWrite.Directory and Privileged Role Administrator for it. Dynamic and distribution groups are refused before sending; an already-member user is a no-op", operation: "POST:/groups/{group-id}/members/$ref", flags: {
+  { path: "entra group member add", description: hostedText("Add one user to a non-role-assignable security or Microsoft 365 group (WRITE-01). User members need D/A GroupMember.ReadWrite.All; delegated callers additionally need a groups role such as Groups Administrator. Role-assignable, dynamic and distribution groups are refused before sending; an already-member user is a no-op",
+    "Add one user to a security or Microsoft 365 group (WRITE-01). User members need D/A GroupMember.ReadWrite.All; delegated callers additionally need a groups role such as Groups Administrator. A role-assignable group, or one Graph does not describe, previews a warning and needs --acknowledge-risk with the preview digest. Graph also requires RoleManagement.ReadWrite.Directory and Privileged Role Administrator for it. Dynamic and distribution groups are refused before sending; an already-member user is a no-op"), operation: "POST:/groups/{group-id}/members/$ref", flags: {
     ...common,
     group: { value: "group-id", required: true, description: "Group object ID that gains the member; --confirm repeats this ID" },
     user: { value: "user-object-id", required: true, description: "User object ID verified before preview and sending; user reads need delegated User.ReadBasic.All or application User.Read.All; the write uses a directoryObjects $ref; UPNs are not resolved" },
     execute: { description: "Send after preview; without it only previews and journals nothing" },
     confirm: { value: "group-id", description: "Required with --execute: repeat the --group ID to confirm this access change" },
-    "acknowledge-risk": { value: "digest", description: "Required with --execute when the group is role-assignable or Graph does not say: repeat the preview's riskAcknowledgement digest" },
+    ...inRun<Record<string, Flag>>({ hosted: {}, standalone: { "acknowledge-risk": { value: "digest", description: "Required with --execute when the group is role-assignable or Graph does not say: repeat the preview's riskAcknowledgement digest" } } }),
     scopes: { value: "comma-separated-Graph-scopes", description: "Delegated only: explicit Graph scopes using full https://graph.microsoft.com/ names; defaults to GroupMember.ReadWrite.All" },
   }, examples: ["mg-axi entra group member add --group <group-id> --user <user-id> --profile soc", "mg-axi entra group member add --group <group-id> --user <user-id> --profile soc --execute --confirm <group-id>"] },
   { path: "entra directory-role list", description: "List activated directory roles (id, displayName, description, roleTemplateId); roles appear only after activation", operation: "GET:/directoryRoles", flags: {
@@ -1932,7 +1934,10 @@ export const LEAVES: Leaf[] = [
     "session-controls": { value: "json-object", description: "Reviewed field: full sessionControls block as a JSON object" },
     execute: { description: "Send the PATCH after preview; without it the command only previews the diff and lockout analysis and journals nothing" },
     confirm: { value: "policy-id", description: "Required with --execute: repeat the --id value exactly" },
-    "acknowledge-risk": { value: "digest", description: "Required with --execute when the preview reports elevated or critical lockout risk: repeat the preview's riskAcknowledgement digest" },
+    ...inRun<Record<string, Flag>>({
+      hosted: { "acknowledge-lockout-risk": { description: "Required with --execute when the preview reports elevated lockout risk" } },
+      standalone: { "acknowledge-risk": { value: "digest", description: "Required with --execute when the preview reports elevated or critical lockout risk: repeat the preview's riskAcknowledgement digest" } },
+    }),
   }, examples: ["mg-axi entra conditional-access policy update --id <policy-id> --state disabled --profile soc", "mg-axi entra conditional-access policy update --id <policy-id> --state enabled --execute --confirm '<policy-id>' --profile soc"] },
   { path: "entra conditional-access named-location list", description: "List Conditional Access named locations with compact properties (id, displayName)", operation: "GET:/identity/conditionalAccess/namedLocations", flags: {
     ...common,
@@ -2846,9 +2851,11 @@ for (const method of ["post", "put", "patch", "delete"]) LEAVES.push({ path: `ap
   confirm: { value: "path", description: "Accepted for compatibility; raw writes need no confirmation" },
 }, examples: [`mg-axi api ${method} /users/example --body '{}'`] });
 
-LEAVES.push({ path: "security hunting query", description: "Run one Defender XDR advanced hunting query from a file, as written, refusing Kusto management commands. Microsoft documents it as a read. Requires the security pack and ThreatHunting.Read.All. No paging API exists", operation: "POST:/security/microsoft.graph.security.runHuntingQuery", flags: {
+LEAVES.push({ path: "security hunting query", description: hostedText("Run one read-only Defender XDR KQL table pipeline from a file; requires the security pack and ThreatHunting.Read.All; no paging API exists",
+    "Run one Defender XDR advanced hunting query from a file, as written, refusing Kusto management commands. Microsoft documents it as a read. Requires the security pack and ThreatHunting.Read.All. No paging API exists"), operation: "POST:/security/microsoft.graph.security.runHuntingQuery", flags: {
   ...common,
-  file: { value: "path", required: true, description: "UTF-8 KQL file sent as written after a local syntax check, with a row cap appended. A statement starting with a dot is a management command and is refused. externaldata makes Microsoft fetch the named URL, so text in that URL leaves the tenant. Defender decides which plugins run. Query text is never echoed" },
+  file: { value: "path", required: true, description: hostedText("UTF-8 KQL file; one table pipeline only, no statements, control commands, subqueries or plugins; query text is never echoed",
+    "UTF-8 KQL file sent as written after a local syntax check, with a row cap appended. A statement starting with a dot is a management command and is refused. externaldata makes Microsoft fetch the named URL, so text in that URL leaves the tenant. Defender decides which plugins run. Query text is never echoed") },
   timespan: { value: "ISO-8601-duration", default: "P1D", description: "Server time window looking backwards from now; whole days or hours/minutes/seconds, at most 30 days" },
   limit: { value: "positive-integer", default: "100", description: "Cap result rows at 1-10000; overflow is reported, with no cursor; narrow the time window or query to retrieve more" },
   full: { description: "Disable recursive 500-character string truncation; redaction, time window and row cap still apply" },
@@ -2856,13 +2863,14 @@ LEAVES.push({ path: "security hunting query", description: "Run one Defender XDR
 
 const mailFolderRead: Record<string, Flag> = {
   ...common,
-  mailbox: { value: "user-id|upn|me", required: true, description: "Mailbox to read. Graph and Exchange permissions decide which mailboxes the account reaches. me is delegated only" },
+  mailbox: { value: "user-id|upn|me", required: true, description: hostedText("Mailbox to read; delegated access is restricted to the signed-in user's own mailbox; me is delegated only",
+    "Mailbox to read. Graph and Exchange permissions decide which mailboxes the account reaches. me is delegated only") },
   fields: { value: "comma-separated-properties", description: "Reviewed folder properties: id, displayName, totalItemCount, unreadItemCount, parentFolderId, childFolderCount, isHidden" },
   full: { description: "Disable 500-character string truncation; redaction and bounds remain" },
 };
 const mailFolderWrite: Record<string, Flag> = {
   ...common,
-  mailbox: { value: "user-id|upn|me", required: true, description: hostedText("Mailbox to change. Graph and Exchange permissions decide which mailboxes the account reaches. me is delegated only. Opt-in mail pack required", "Mailbox to change. Graph and Exchange permissions decide which mailboxes the account reaches. me is delegated only. An enabledPacks list must name the mail pack") },
+  mailbox: { value: "user-id|upn|me", required: true, description: hostedText("Mailbox to change; delegated own mailbox only; me is delegated only; opt-in mail pack required", "Mailbox to change. Graph and Exchange permissions decide which mailboxes the account reaches. me is delegated only. An enabledPacks list must name the mail pack") },
   execute: { description: hostedText("Apply the change; default is a preview; requires allowWrites and the exact operation in writes.operations", "Apply the change; default is a preview. allowWrites false refuses it, and a writes.operations list must name the operation") },
   confirm: { value: "exact-name|identical-id-list", description: "Required with --execute: repeat --name exactly, or every --ids target in identical order" },
   full: { description: "Disable 500-character preview and returned-ID truncation; redaction remains" },
@@ -2881,21 +2889,23 @@ const mailRuleWrite: Record<string, Flag> = {
   ...mailFolderWrite,
   confirm: { value: "display-name|identical-id-list", description: "Required with --execute: repeat the file displayName for create, or every --ids target in identical order" },
 };
-const ruleFile: Flag = { value: "path", required: true, description: "UTF-8 JSON rule file, at most 64 KiB, reviewed fields only. Forwarding, redirect and permanentDelete actions, in the file or on the rule, preview a warning and need --acknowledge-risk. Create requires displayName, sequence, isEnabled, conditions and actions. Update accepts partial fields" };
-const ruleRisk: Flag = { value: "digest[,digest...]", description: "Required with --execute when the file or a target rule forwards, redirects or permanently deletes: repeat the preview's riskAcknowledgement value" };
+const ruleFile: Flag = { value: "path", required: true, description: hostedText("UTF-8 JSON rule file, at most 64 KiB; reviewed fields only; forwarding, redirect and permanentDelete forbidden. Create requires displayName, sequence, isEnabled, conditions and actions; update accepts partial fields and refuses existing prohibited actions",
+    "UTF-8 JSON rule file, at most 64 KiB, reviewed fields only. Forwarding, redirect and permanentDelete actions, in the file or on the rule, preview a warning and need --acknowledge-risk. Create requires displayName, sequence, isEnabled, conditions and actions. Update accepts partial fields") };
+const ruleRisk = inRun<Record<string, Flag>>({ hosted: {}, standalone: { "acknowledge-risk": { value: "digest[,digest...]", description: "Required with --execute when the file or a target rule forwards, redirects or permanently deletes: repeat the preview's riskAcknowledgement value" } } });
 const ruleIds: Flag = { value: "comma-separated-rule-ids", required: true, description: "1 to 20 distinct inbox rule IDs; sequential execution stops on failure or uncertainty; read-only rules refused" };
 LEAVES.push({ path: "mail rule create", description: "Create an inbox rule through gated writes; delegated MailboxSettings.Read plus MailboxSettings.ReadWrite or scoped Exchange Application MailboxSettings.ReadWrite", operation: "POST:/users/{user-id}/mailFolders/{mailFolder-id}/messageRules", flags: {
-  ...mailRuleWrite, file: ruleFile, "acknowledge-risk": ruleRisk,
+  ...mailRuleWrite, file: ruleFile, ...ruleRisk,
 }, examples: ["mg-axi mail rule create --mailbox me --file rule.json --profile soc", "mg-axi mail rule create --mailbox me --file rule.json --execute --confirm Reviewed --profile soc"] });
 LEAVES.push({ path: "mail rule update", description: "Update inbox rules through gated writes; delegated MailboxSettings.Read plus MailboxSettings.ReadWrite or scoped Exchange Application MailboxSettings.ReadWrite", operation: "PATCH:/users/{user-id}/mailFolders/{mailFolder-id}/messageRules/{messageRule-id}", flags: {
-  ...mailRuleWrite, file: ruleFile, ids: ruleIds, "acknowledge-risk": ruleRisk,
+  ...mailRuleWrite, file: ruleFile, ids: ruleIds, ...ruleRisk,
 }, examples: ["mg-axi mail rule update --mailbox me --ids <rule-id> --file rule.json --profile soc", "mg-axi mail rule update --mailbox me --ids <id1>,<id2> --file rule.json --execute --confirm <id1>,<id2> --profile soc"] });
 LEAVES.push({ path: "mail rule delete", description: "Delete inbox rules through gated writes; delegated MailboxSettings.Read plus MailboxSettings.ReadWrite or scoped Exchange Application MailboxSettings.ReadWrite", operation: "DELETE:/users/{user-id}/mailFolders/{mailFolder-id}/messageRules/{messageRule-id}", flags: {
   ...mailRuleWrite, ids: ruleIds,
 }, examples: ["mg-axi mail rule delete --mailbox me --ids <rule-id> --profile soc", "mg-axi mail rule delete --mailbox me --ids <id1>,<id2> --execute --confirm <id1>,<id2> --profile soc"] });
 const mailMessageWrite: Record<string, Flag> = {
   ...common,
-  mailbox: { value: "user-id|upn|me", required: true, description: "Mailbox to change. Graph and Exchange permissions decide which mailboxes the account reaches. me is delegated only" },
+  mailbox: { value: "user-id|upn|me", required: true, description: hostedText("Mailbox to change; delegated own mailbox only; me is delegated only",
+    "Mailbox to change. Graph and Exchange permissions decide which mailboxes the account reaches. me is delegated only") },
   ids: { value: "comma-separated-message-ids", required: true, description: "1 to 20 distinct IDs, processed sequentially; stops at the first failed or unknown outcome" },
   execute: { description: hostedText("Apply the change; default is a preview. Requires allowWrites and the exact mail.message operation in writes.operations", "Apply the change; default is a preview. allowWrites false refuses it, and a writes.operations list must name the mail.message operation") },
   confirm: { value: "identical-id-list", description: "Required with --execute: every --ids target in exactly the same order" },
@@ -2960,7 +2970,7 @@ LEAVES.push({ path: "mail message show", description: `Read message metadata and
   body: { value: "text|html|none", description: "Body format (default text); HTML requires explicit opt-in; none omits body" },
   headers: { description: "Include internetMessageHeaders explicitly in $select and output" },
   full: mailFolderRead.full!,
-  scopes: { value: "Graph-scope", description: "Delegated only: one full https://graph.microsoft.com/ scope, default Mail.Read; use Mail.Read.Shared for another user's or a shared mailbox" },
+  ...inRun<Record<string, Flag>>({ hosted: {}, standalone: { scopes: { value: "Graph-scope", description: "Delegated only: one full https://graph.microsoft.com/ scope, default Mail.Read; use Mail.Read.Shared for another user's or a shared mailbox" } } }),
 }, examples: ["mg-axi mail message show --mailbox me --id <message-id> --profile soc", "mg-axi mail message show --mailbox mailbox@contoso.example --id <message-id> --body none --headers --profile batch"] });
 LEAVES.push({ path: "mail message list", description: `List message metadata, search or read a conversation; ${MAIL_PACK}, delegated Mail.ReadBasic or scoped Exchange Application Mail.ReadBasic`, operation: "GET:/users/{user-id}/messages", flags: {
   ...mailFolderRead,
@@ -2969,7 +2979,7 @@ LEAVES.push({ path: "mail message list", description: `List message metadata, se
   search: { value: "KQL", description: "Graph message $search expression (outer double quotes added if absent); searches from, subject and body by default; sent-time order; cap 1000 results; exclusive with filter and conversation" },
   filter: { value: "OData-expression", description: "Graph $filter syntax, e.g. isRead eq false; no $orderby is added; exclusive with search and conversation" },
   conversation: { value: "conversation-id", description: "Read messages matching conversationId; exclusive with search and filter" },
-  scopes: { value: "Graph-scope", description: "Delegated only: one full https://graph.microsoft.com/ scope, default Mail.ReadBasic; use Mail.ReadBasic.Shared or Mail.Read.Shared for another user's or a shared mailbox" },
+  ...inRun<Record<string, Flag>>({ hosted: {}, standalone: { scopes: { value: "Graph-scope", description: "Delegated only: one full https://graph.microsoft.com/ scope, default Mail.ReadBasic; use Mail.ReadBasic.Shared or Mail.Read.Shared for another user's or a shared mailbox" } } }),
   limit: { value: "1-1000", description: "Maximum rows per call (default 100); one bounded page" },
   cursor: { value: "opaque-cursor|-", description: "Resume with identical flags; - reads stdin; cursor contains sensitive query text" },
 }, examples: ["mg-axi mail message list --mailbox me --search 'subject:invoice' --profile soc", "mg-axi mail message list --mailbox mailbox@contoso.example --folder inbox --filter 'isRead eq false' --profile batch"] });

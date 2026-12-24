@@ -48,7 +48,7 @@ Numbers and objects under a name that only contains a secret word or describes o
 A describing word right before the secret word keeps any value readable, so `next_token`, `prevToken`, `sync_token` and `has_password` stay visible.
 The answer then carries one `secretsHidden` line, but only when a hidden value is still in the printed answer, not when a field selection or a row limit dropped it, and not when Graph itself returned the text `***redacted***`.
 A profile with `showSecrets: true` shows them in reads and executed writes, while the caller's own input keeps them hidden.
-A write Graph refuses with 401 or 403 in Graph's own error shape names Graph's reason with its secret parts hidden, and a hosted run without `showSecrets` leaves the reason out, as 0.1 did.
+A write Graph refuses with 401 or 403 in Graph's own error shape names Graph's reason with its secret parts hidden, and a hosted run without `showSecrets` leaves the reason and Graph's error code out, as 0.1 did.
 Another 401 or 403 answer, such as a proxy's page, makes no claim that nothing was changed and asks for a read-back.
 A reason is hidden before it is cut, so no part of a secret is left at the edge.
 A write preview always hides them and never carries the line, whatever the setting says, because the setting would not show them there.

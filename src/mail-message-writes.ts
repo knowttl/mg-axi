@@ -50,7 +50,7 @@ export async function writeMailMessages(args: {
     path: `/v1.0${mailbox === "me" ? "/me" : `/users/${encodeGraphPathSegment(mailbox)}`}/messages/${encodeGraphPathSegment(id)}${transfer ? `/${action === "copy" ? "copy" : "move"}` : ""}`,
   });
   const text = mailText(flags.full === true);
-  const result = await runMailWrites({ ids, coordinator, definition, includeNewId: transfer, prepare: async id => {
+  const result = await runMailWrites({ profile, ids, coordinator, definition, includeNewId: transfer, prepare: async id => {
     const read = async () => {
       const raw = await session.execute({ profile, operation: readOperation,
         params: { "message-id": id, ...(mailbox === "me" ? {} : { "user-id": mailbox }) },

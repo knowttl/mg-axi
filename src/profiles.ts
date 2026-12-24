@@ -75,6 +75,9 @@ function switchEnv(name: string, env: NodeJS.ProcessEnv): boolean {
   return env[name] !== "" && booleanEnv(name, env);
 }
 export function isHosted(profile: AnyProfile): boolean { return hostedProfiles.has(profile); }
+/** One rule, for a run Artium hosts, which keeps what 0.1 did, and for every other run. The type asks for both, so neither can be forgotten. */
+export type RunRule<T> = Readonly<{ hosted: T; standalone: T }>;
+export function forRun<T>(profile: AnyProfile, rule: RunRule<T>): T { return isHosted(profile) ? rule.hosted : rule.standalone; }
 /** A hosted profile without a showSecrets setting keeps the 0.1 redaction and sends what 0.1 sent. */
 export function keepsLegacySecrets(profile: AnyProfile): boolean { return legacySecretProfiles.has(profile); }
 /** The redaction mode before a profile is selected: a hosted run keeps 0.1 output. */

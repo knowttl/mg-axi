@@ -30,6 +30,7 @@ See [runHuntingQuery](https://learn.microsoft.com/en-us/graph/api/security-secur
 KQL input is file-only and is never echoed in results or server errors.
 Microsoft documents advanced hunting as a read: [runHuntingQuery](https://learn.microsoft.com/en-us/graph/api/security-security-runhuntingquery?view=graph-rest-1.0) lists `ThreatHunting.Read.All` as its only permission, and the [permissions reference](https://learn.microsoft.com/en-us/graph/permissions-reference#threathuntingreadall) describes that permission as running hunting queries.
 mg-axi therefore sends the KQL as written, including comments, `let` statements, joins, unions, plugins and stored functions, and Defender decides which plugins and functions the account may run.
+A hosted run follows the [hosted rules](configuration.md#hosted-rules) instead, which accept one read-only pipeline and send it with comments removed.
 A Kusto management command, a statement that starts with a dot, is not a query.
 Microsoft's parser classifies every block of the text and each statement start is checked, so a management command anywhere in the file is refused before credentials.
 `externaldata` makes Microsoft fetch the URL the query names, so any text placed in that URL, including query results, leaves the tenant.

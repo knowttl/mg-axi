@@ -2,7 +2,7 @@ import { AxiError } from "axi-sdk-js";
 import { ApplicationAuth } from "./app-auth.js";
 import { DelegatedAuth } from "./auth.js";
 import { DEFAULT_MAX_BYTES, GraphSession, rawReadOperation, uniqueQuery, type GraphTransport } from "./graph-session.js";
-import type { AnyProfile } from "./profiles.js";
+import { isHosted, type AnyProfile } from "./profiles.js";
 
 const RAW_VERSIONS = ["v1.0", "beta"];
 const PAGING_HINT = "Resume the same path, profile and scopes with --cursor - and supply the cursor token on stdin; use --limit <rows> or --all";
@@ -20,12 +20,14 @@ function rawPath(pathname: string): string {
   return pathname;
 }
 
-function parseQuery(raw: string | undefined): Record<string, string> {
+function parseQuery(profile: AnyProfile, raw: string | undefined): Record<string, string> {
   if (!raw) return {};
   const text = raw.startsWith("?") ? raw.slice(1) : raw;
+  // A hosted run keeps the 0.1 rule, where names that differ in letter case are two names.
+  const exactCase = isHosted(profile);
   const out = uniqueQuery(new URLSearchParams(text), key => {
-    throw new AxiError(`Duplicate query key ${key}`, "VALIDATION_ERROR", ["Pass each query key once, in one letter case: --odata 'k=v&k2=v2'"]);
-  });
+    throw new AxiError(`Duplicate query key ${key}`, "VALIDATION_ERROR", [`Pass each query key once${exactCase ? "" : ", in one letter case"}: --odata 'k=v&k2=v2'`]);
+  }, exactCase);
   if (!Object.keys(out).length && text.trim() !== "") throw new AxiError(`Invalid --odata '${raw}'`, "VALIDATION_ERROR", ["Example: --odata '$top=5&$select=id,displayName'"]);
   return out;
 }
@@ -70,7 +72,7 @@ export async function runApiGet(args: ApiGetArgs, deps: ApiDeps): Promise<Record
   const request = { profile: args.profile, operation, raw: true as const, params: {}, scopes };
   if (args.odata !== undefined && args.query !== undefined) throw new AxiError("Use either --query or --odata", "VALIDATION_ERROR");
   const rawQuery = args.query ?? args.odata;
-  const query = args.cursor !== undefined && rawQuery === undefined ? undefined : parseQuery(rawQuery);
+  const query = args.cursor !== undefined && rawQuery === undefined ? undefined : parseQuery(args.profile, rawQuery);
   if (pathname.endsWith("/$count")) {
     return { count: await session.execute({ ...request, query, scalar: true, consistencyLevel: "eventual" }) as number };
   }

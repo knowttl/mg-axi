@@ -1,4 +1,4 @@
-import { LEAVES } from "./catalogue.js";
+import { hostedText, LEAVES } from "./catalogue.js";
 import { Profiles } from "./profiles.js";
 import { invocation } from "./invocation.js";
 import { leafEffect, skillWriteLabels } from "./docs.js";
@@ -124,7 +124,7 @@ export function setupView(store: Profiles): Record<string, unknown> {
       api: `Entra ${families.slice(0, -1).join(", ")} and ${families.at(-1)} reads plus raw api get, ungated raw api post, put, patch and delete, and ${writeLabels.length} gated writes (${writeLabels.join(", ")}); every other v1.0 operation is deferred out of v1, and every other beta operation remains scheduled (never agreed for v1), blocked, deprecated, unavailable or excluded`,
       report: "docs/coverage.md",
       hunting: "security hunting query --file <kql> --timespan P1D --limit 100; explicit security pack and admin-consented ThreatHunting.Read.All; no cursor",
-      mail: "mail folder list/show --mailbox <user-id|upn|me>; explicit mail pack, delegated Mail.ReadBasic (Mail.ReadBasic.Shared for another mailbox) or scoped Exchange RBAC Application Mail.ReadBasic; no Entra mail application grants",
+      mail: `mail folder list/show --mailbox <user-id|upn|me>; explicit mail pack, delegated Mail.ReadBasic${hostedText(" for own mailbox", " (Mail.ReadBasic.Shared for another mailbox)")} or scoped Exchange RBAC Application Mail.ReadBasic; no Entra mail application grants`,
     },
     integration: "Install skills/mg-axi/SKILL.md explicitly through your agent's skill installation mechanism; setup only shows guidance and installs no skills or hooks",
     help: [`${command} doctor`, `${command} entra user list --help`, `${command} api get --help`],

@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative, isAbsolute, sep } from "node:path";
 import { AxiError, runAxiCli } from "axi-sdk-js";
 import { installHooksWithoutCodexConfig, userHookTargets } from "./hook-install.js";
-import { LEAVES, home, groupHelp, leafHelp, operationFor, resolveCommand, DESCRIPTION, TOP_LEVEL_HELP } from "./catalogue.js";
+import { LEAVES, home, groupHelp, hostedText, leafHelp, operationFor, resolveCommand, DESCRIPTION, TOP_LEVEL_HELP } from "./catalogue.js";
 import { VERSION } from "./version.js";
 import { defaultSecretMode, Profiles } from "./profiles.js";
 import { skillHint } from "./skill-hint.js";
@@ -1599,7 +1599,8 @@ export async function main() {
   const { command } = invocation();
   // Rewrite only command positions so prose such as "outside mg-axi scope" keeps the product name.
   const commandWords = [...new Set(LEAVES.map(leaf => leaf.path.split(" ")[0]))].join("|");
-  const commandPrefix = new RegExp(`(^|[ \`])(?:npx -y @knowttl\\/mg-axi|mg-axi)(?= (?:--|(?:${commandWords})(?![\\w-])))`, "g");
+  // A hosted run rewrites every name before a space, as 0.1 did.
+  const commandPrefix = new RegExp(`(^|[ \`])(?:npx -y @knowttl\\/mg-axi|mg-axi)(?= ${hostedText("", `(?:--|(?:${commandWords})(?![\\w-]))`)})`, "g");
   const hints = (values: string[]) => values.map(value => value.includes("\n") ? value
     : value.replace(commandPrefix, (_match, prefix: string) => `${prefix}${command}`));
   const withHints = (output: string | Record<string, unknown>) => {

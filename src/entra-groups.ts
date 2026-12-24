@@ -1,7 +1,7 @@
 import { AxiError } from "axi-sdk-js";
 import type { CollectArgs, GraphSession, SessionOperation } from "./graph-session.js";
 import { listTotals } from "./list-totals.js";
-import type { AnyProfile } from "./profiles.js";
+import { forRun, type AnyProfile } from "./profiles.js";
 import { cutBeforeMark } from "./redact.js";
 
 // READ-02: the Entra group read mapping behind `mg-axi entra group list/show`
@@ -339,7 +339,10 @@ export async function showGroup(
   const { row, truncated } = project(raw, fields, full);
   const helpHints: string[] = truncated ? [fullHint("entra group show", flags, profileName)] : [];
   if (row["isAssignableToRole"] === true) {
-    helpHints.push("Role-assignable group: `mg-axi entra group member add` previews a warning and needs --acknowledge-risk with the preview digest. Graph also requires RoleManagement.ReadWrite.Directory and Privileged Role Administrator");
+    helpHints.push(forRun(profile, {
+      hosted: "Role-assignable group: `mg-axi entra group member add` supports non-role-assignable groups only; role-assignable membership needs role-management permission and belongs to a later slice, never to this read",
+      standalone: "Role-assignable group: `mg-axi entra group member add` previews a warning and needs --acknowledge-risk with the preview digest. Graph also requires RoleManagement.ReadWrite.Directory and Privileged Role Administrator",
+    }));
   }
   if (helpHints.length) return { group: row, help: helpHints };
   return { group: row };

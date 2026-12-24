@@ -126,8 +126,8 @@ export const SECRETS_HIDDEN_NOTICE = `Secret values in this answer are hidden as
 export function setVendorSecretMode(mode: VendorSecretMode) { vendorMode = mode; }
 export function vendorSecretMode(): VendorSecretMode { return vendorMode; }
 
-/** The value the redactor writes for a Graph value it hides. */
-export function hiddenMark(): string { return HIDDEN_MARK; }
+/** The value the redactor writes for a Graph value it hides. A hosted run prints no notice, so it writes the marker at once, as 0.1 did. */
+export function hiddenMark(): string { return vendorMode === "hosted" ? REDACTED : HIDDEN_MARK; }
 /** Whether a value is already hidden, by this redactor or as the marker text. */
 export function alreadyHidden(value: unknown): boolean { return value === REDACTED || value === HIDDEN_MARK; }
 
@@ -166,8 +166,9 @@ export function withSecretsNotice<T>(output: T): T {
   return { ...finished.value, secretsHidden: SECRETS_HIDDEN_NOTICE };
 }
 
-/** Where to cut `value` at `limit` without splitting a mark. */
+/** Where to cut `value` at `limit` without splitting a mark. A hosted run cuts at the limit, as 0.1 did. */
 export function cutBeforeMark(value: string, limit: number): number {
+  if (vendorMode === "hosted") return limit;
   for (const mark of [HIDDEN_MARK, REDACTED]) {
     for (let at = Math.max(0, limit - mark.length + 1); at < limit; at++) {
       if (value.startsWith(mark, at)) return at;

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/knowttl/mg-axi/compare/v0.2.0...v0.2.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* keep the 0.1 rules in hosted runs ([#171](https://github.com/knowttl/mg-axi/issues/171)) ([3c5e9db](https://github.com/knowttl/mg-axi/commit/3c5e9db77c0d49ee454d54017abd43494dba42f1))
+
 ## [0.2.0](https://github.com/knowttl/mg-axi/compare/v0.1.22...v0.2.0) (2026-12-24)
 
 

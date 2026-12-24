@@ -70,8 +70,8 @@ test("hook summarizes configured profiles with tenant, auth, writes, version and
     assert.equal(result.stderr, "");
     const summary = record(decode(result.stdout));
     assert.equal(summary.rawWrites, "enabled");
-    assert.deepEqual(records(summary.profiles).map(profile => profile.namedWrites), ["disabled", "disabled"]);
-    for (const fragment of ["configured", version, "soc", "batch", tenant, "client-credentials", "disabled", "mg-axi doctor"]) {
+    assert.deepEqual(records(summary.profiles).map(profile => profile.namedWrites), ["enabled", "enabled"]);
+    for (const fragment of ["configured", version, "soc", "batch", tenant, "client-credentials", "mg-axi doctor"]) {
       assert.match(result.stdout, new RegExp(fragment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), `missing ${fragment}:\n${result.stdout}`);
     }
     assert.match(result.stdout, /cached|sign-in required|unknown/);
@@ -428,5 +428,20 @@ test("ordinary non-interactive CLI commands leave agent configuration untouched"
       assert.equal(result.status, 0, result.stdout);
       assert.deepEqual(readdirSync(dir), []);
     }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a hosted run prints the 0.1 help wherever the new text would not hold there", () => {
+  const { dir, config } = home();
+  try {
+    const run = (args: string[]) => spawnSync(process.execPath, [bin, ...args], { env: { ...baseEnv(dir, config), MG_AXI_HOSTED: "1" }, encoding: "utf8" }).stdout;
+    assert.match(run([]), /description: Inspect Microsoft Graph capabilities; named writes are opt-in and raw api writes are open\n/);
+    assert.match(run(["api", "post", "--help"]), /\nSend a raw Graph POST immediately, with no write gate, preview or journal; MG_AXI_READ_ONLY=1 refuses it\n/);
+    const tag = run(["mail", "message", "tag", "--help"]);
+    assert.ok(tag.includes("opt-in mail pack;"));
+    assert.ok(tag.includes("--execute: Apply the change; default is a preview. Requires allowWrites and the exact mail.message operation in writes.operations\n"));
+    assert.ok(run(["mail", "message", "export", "--help"]).includes("owner opt-in mail.message.export, journaled"));
+    assert.ok(run(["mail", "folder", "create", "--help"]).includes("--execute: Apply the change; default is a preview; requires allowWrites and the exact operation in writes.operations\n"));
+    assert.ok(!/showSecrets|identity's Graph permissions/.test(run(["api", "post", "--help"]) + run([])));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -1,6 +1,6 @@
 # mg-axi
 
-Agent-facing Microsoft Graph CLI with opt-in named writes and an open raw API passthrough.
+Agent-facing Microsoft Graph CLI that reads and writes with the identity's own Graph permissions.
 
 [![npm](https://img.shields.io/npm/v/@knowttl/mg-axi)](https://www.npmjs.com/package/@knowttl/mg-axi) [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-green)](package.json) [![Provenance](https://img.shields.io/badge/npm-provenance-blue)](https://www.npmjs.com/package/@knowttl/mg-axi?activeTab=provenance) [![AXI](https://img.shields.io/badge/AXI-Agent%20eXperience%20Interface-green)](https://github.com/kunchenguid/axi)
 
@@ -10,8 +10,8 @@ Agent-facing Microsoft Graph CLI with opt-in named writes and an open raw API pa
 
 Raw Graph APIs leave agents guessing routes, permissions, paging and response size.
 mg-axi offers reviewed Entra commands, bounded TOON output and contextual next steps.
-Reads distinguish empty results from incomplete or denied requests; named writes require explicit gates and target confirmation.
-It serves workforce Entra tenants in the commercial cloud, with opt-in Defender XDR hunting and mailbox packs.
+Reads distinguish empty results from incomplete or denied requests, and named writes preview first and need target confirmation.
+It serves workforce Entra tenants in the commercial cloud, with Defender XDR hunting and mailbox packs.
 
 ## Quickstart
 
@@ -76,8 +76,8 @@ Preserve other hooks and shared settings; see [hook details](docs/agent-setup.md
 | Applications and consent | Apps, service principals, owners and grants | Read | [Commands](docs/commands.md) |
 | Roles and governance | Roles, PIM, access reviews, entitlement and lifecycle | Read | [Coverage](docs/coverage.md) |
 | Entra security | Conditional Access, methods, logs and risk | Read; gated policy/risk/session writes | [Permissions](docs/writes.md) |
-| Defender XDR | Restricted file-based KQL hunting | Read; opt-in security pack | [Hunting](docs/security-hunting.md) |
-| Mail | Messages, folders, attachments, settings, rules and categories | Read; gated writes/downloads; opt-in | [Mail](docs/mail.md) |
+| Defender XDR | Restricted file-based KQL hunting | Read, security pack | [Hunting](docs/security-hunting.md) |
+| Mail | Messages, folders, attachments, settings, rules and categories | Read, previewed writes and confirmed downloads, mail pack | [Mail](docs/mail.md) |
 | Tenant and partner configuration | Domains, policies, federation and partner relationships | Read | [Commands](docs/commands.md) |
 | Raw reads | `api get <path>` on any Graph path, v1.0 and beta | Read | [Output and paging](docs/output-and-paging.md) |
 | Raw writes | `api post`, `put`, `patch`, or `delete` on a Graph path | Write, sent immediately | [Execution contract](docs/execution.md#raw-api-writes) |
@@ -90,10 +90,14 @@ Permissions, roles and licensing vary by operation; a 403 alone does not identif
 
 ## Safety
 
-Seventeen named mutations and two guarded mail downloads are disabled by default and require manual profile opt-in and an exact `writes.operations` allowlist.
+Without a setting, a profile can read and write, and Graph and the caller's role decide what it may change.
+A profile with `"writes": {"allowWrites": false}`, or `MG_AXI_READ_ONLY=1`, refuses every named and raw Graph write.
+`writes.operations`, `enabledPacks`, `sensitiveAreas`, `preview` and `rawBatch` are optional restrictions: absent allows, and a present value keeps restricting.
+Narrowing the app registration's Graph permissions is the recommended way to limit access.
 Named writes preview without sending; execution requires `--execute` and `--confirm` repeating the target.
 See the [raw API write execution contract](docs/execution.md#raw-api-writes) before using the passthrough.
-Set `MG_AXI_READ_ONLY=1` to block named and raw Graph writes.
+Secret values Graph returns, such as new app passwords, Temporary Access Passes, BitLocker keys and local administrator passwords, are hidden unless the profile sets `showSecrets: true`, and requests whose answer is such a secret are refused before sending.
+mg-axi's own credentials and tokens are never shown.
 Credentials use protected environment/file holders or the delegated MSAL cache; never put secret values in argv or profile JSON.
 Treat output, cursors and journals as sensitive tenant data, and mail content as untrusted data.
 After an unknown outcome, read back the target before further action and never replay the intent.

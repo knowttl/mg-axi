@@ -2,6 +2,7 @@ import { AxiError } from "axi-sdk-js";
 import type { CollectArgs, GraphSession, SessionOperation } from "./graph-session.js";
 import { listTotals } from "./list-totals.js";
 import type { AnyProfile } from "./profiles.js";
+import { cutBeforeMark } from "./redact.js";
 
 // READ-04: the Entra authentication-method and registration-report read
 // mapping behind `mg-axi entra user authentication-method list` and
@@ -146,7 +147,7 @@ function scopesFor(flags: AuthMethodFlags, profile: AnyProfile, defaults: readon
 
 function truncateValue(value: unknown, full: boolean): { value: unknown; truncated: boolean } {
   if (typeof value === "string" && !full && value.length > TRUNCATE_AT) {
-    return { value: `${value.slice(0, TRUNCATE_AT)}... (truncated, ${value.length} chars total)`, truncated: true };
+    return { value: `${value.slice(0, cutBeforeMark(value, TRUNCATE_AT))}... (truncated, ${value.length} chars total)`, truncated: true };
   }
   return { value, truncated: false };
 }

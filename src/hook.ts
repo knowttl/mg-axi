@@ -1,5 +1,5 @@
 import { encode } from "@toon-format/toon";
-import { Profiles, type AnyProfile } from "./profiles.js";
+import { isHosted, Profiles, type AnyProfile } from "./profiles.js";
 import { Credentials } from "./credentials.js";
 import { PrivateFiles } from "./private-file.js";
 import { resolveSecret } from "./secrets.js";
@@ -74,7 +74,9 @@ async function renderHookSummary({ version, env = process.env, configPath, files
       name,
       tenant: profile.tenantId,
       auth,
-      namedWrites: !readOnly && profile.writes?.allowWrites === true && profile.writes.operations.length > 0 ? profile.writes.operations.join(",") : "disabled",
+      // A hosted run keeps the 0.1 columns, where only the top-level rawWrites reports forced read-only.
+      ...(isHosted(profile) ? {} : { rawWrites: readOnly || !profile.writes.allowWrites ? "disabled" : "enabled" }),
+      namedWrites: readOnly || !profile.writes.allowWrites || profile.writes.operations?.length === 0 ? "disabled" : profile.writes.operations?.join(",") ?? "enabled",
     });
   }
   return `${encode({ mg: "configured", version, rawWrites: readOnly ? "disabled" : "enabled", profiles, help: [CONFIGURED_HINT] })}\n`;

@@ -1,18 +1,20 @@
-import { record, records, text as outputText, strings, delegatedProvider, type RawResponseHandler } from "./fixtures/typed.ts";
+import { finished, record, records, text as outputText, strings, delegatedProvider, type RawResponseHandler } from "./fixtures/typed.ts";
 import type { GraphTransport, TransportRequest, TransportResponse } from "../dist/graph-session.js";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { decode } from "@toon-format/toon";
 import { ApplicationAuth } from "../dist/app-auth.js";
 import { DelegatedAuth } from "../dist/auth.js";
-import { Profiles } from "../dist/profiles.js";
+import { isHosted, Profiles } from "../dist/profiles.js";
 import { fetchTransport, runApiGet } from "../dist/api.js";
-import { GraphSession, MAX_CURSOR_BYTES, rawReadOperation } from "../dist/graph-session.js";
+import { GraphSession, hideGraphText, hideGraphValue, MAX_CURSOR_BYTES, redactGraphValue, rawReadOperation, returnsSecret } from "../dist/graph-session.js";
+import { cutBeforeMark, finishRedaction, hiddenMark, redactSecrets, registerSecret, SECRETS_HIDDEN_NOTICE, setVendorSecretMode, SHOW_SECRETS_HINT, withSecretsNotice } from "../dist/redact.js";
 import { executeArgv } from "../dist/cli.js";
+import { hookSummary } from "../dist/hook.js";
 
 // API-01 through the lowest real interface observing behavior: runApiGet with
 // real DelegatedAuth/ApplicationAuth and a fake credential/transport boundary
@@ -52,7 +54,7 @@ function fixture(handler?: RawResponseHandler) {
 
 const read = (overrides: Partial<import("../dist/api.js").ApiGetArgs> = {}, handler: RawResponseHandler = json(200, { value: [] })) => {
   const f = fixture(handler);
-  return { ...f, run: (args: Partial<import("../dist/api.js").ApiGetArgs>) => runApiGet({ path: "/users", apiVersion: "v1.0", profile: delegatedProfile, scopes, ...overrides, ...args }, f.deps) };
+  return { ...f, run: async (args: Partial<import("../dist/api.js").ApiGetArgs>) => finished(await runApiGet({ path: "/users", apiVersion: "v1.0", profile: delegatedProfile, scopes, ...overrides, ...args }, f.deps)) };
 };
 
 test("any v1.0 path is sent as written to the Graph host", async () => {
@@ -104,7 +106,7 @@ test("raw credentials retain metadata while masking secrets in reads and write r
   assert.deepEqual(await f.run({}), expected);
   const session = new GraphSession(f.deps);
   let sent = "";
-  const result = await session.rawWrite({ profile: appProfile, method: "PATCH", version: "v1.0", path: "/applications/a", payload: body, transport: async request => { sent = request.body ?? ""; return { status: 200, headers: {}, body: JSON.stringify(body) }; } });
+  const result = finished(await session.rawWrite({ profile: appProfile, method: "PATCH", version: "v1.0", path: "/applications/a", payload: body, transport: async request => { sent = request.body ?? ""; return { status: 200, headers: {}, body: JSON.stringify(body) }; } }));
   assert.deepEqual(JSON.parse(sent), body);
   assert.deepEqual(result, { kind: "success", status: 200, response: expected });
 });
@@ -117,7 +119,7 @@ test("secret key-value pairs stay redacted in reads, cursors and write responses
   const resumed = await f.run({ cursor: String(first.cursor) });
   assert.deepEqual(records(resumed.value)[0]!.nested, [{ key: "SecretToken", value: "***redacted***" }]);
   const session = new GraphSession(f.deps);
-  const result = await session.rawWrite({ profile: appProfile, method: "PUT", version: "v1.0", path: "/servicePrincipals/a/synchronization/secrets", payload: { value: [pair] }, transport: async () => ({ status: 200, headers: {}, body: JSON.stringify({ value: [pair] }) }) });
+  const result = finished(await session.rawWrite({ profile: appProfile, method: "PUT", version: "v1.0", path: "/servicePrincipals/a/synchronization/secrets", payload: { value: [pair] }, transport: async () => ({ status: 200, headers: {}, body: JSON.stringify({ value: [pair] }) }) }));
   assert.deepEqual(result, { kind: "success", status: 200, response: { value: [{ key: "SecretToken", value: "***redacted***" }] } });
 });
 
@@ -251,25 +253,179 @@ for (const action of ["sendMail", "%73endMail", "microsoft.graph.sendMail"]) tes
   assert.equal(own.kind, "success");
 });
 
-test("temporary access passes are redacted in raw reads and write responses", async () => {
+test("temporary access passes are redacted in raw reads, and creating one needs showSecrets", async () => {
   const path = "/users/a/authentication/temporaryAccessPassMethods";
   const f = read({ path }, json(200, { value: [{ id: "a", temporaryAccessPass: "secret-pass" }] }));
   assert.deepEqual((await f.run({})).value, [{ id: "a", temporaryAccessPass: "***redacted***" }]);
   const session = new GraphSession(f.deps);
-  const result = await session.rawWrite({ profile: appProfile, method: "POST", version: "v1.0", path, payload: {}, transport: async () => ({ status: 201, headers: {}, body: JSON.stringify({ id: "tap", temporaryAccessPass: "secret-pass" }) }) });
-  assert.deepEqual(result, { kind: "success", status: 201, response: { id: "tap", temporaryAccessPass: "***redacted***" } });
+  let sends = 0;
+  const transport = async () => { sends++; return { status: 201, headers: {}, body: JSON.stringify({ id: "tap", temporaryAccessPass: "secret-pass" }) }; };
+  await assert.rejects(session.rawWrite({ profile: appProfile, method: "POST", version: "v1.0", path, payload: {}, transport }), { code: "SECRETS_HIDDEN" });
+  assert.equal(sends, 0);
+  setVendorSecretMode("shown");
+  try {
+    const result = finished(await session.rawWrite({ profile: { ...appProfile, showSecrets: true }, method: "POST", version: "v1.0", path, payload: {}, transport }));
+    assert.deepEqual(result, { kind: "success", status: 201, response: { id: "tap", temporaryAccessPass: "secret-pass" } });
+  } finally {
+    setVendorSecretMode("hidden");
+  }
 });
 
-for (const path of ["/$batch", "/%24batch"]) test(`raw batch ${path} requires rawBatch before credentials or transport`, async () => {
+for (const [method, path, query] of [
+  ["POST", "/applications/a/addPassword", undefined],
+  ["POST", "/servicePrincipals/a/microsoft.graph.addPassword", undefined],
+  ["POST", "/users/a/authentication/passwordMethods/p/resetPassword", undefined],
+] as const) test(`raw ${method} ${path} returns a secret and is refused before sending unless the profile shows secrets`, async () => {
+  const f = fixture();
+  const session = new GraphSession(f.deps);
+  let sends = 0;
+  const args = { profile: appProfile, method, version: "v1.0", path, ...(query ? { query } : {}), payload: {}, transport: async () => { sends++; return json(200, {}); } };
+  await assert.rejects(session.rawWrite(args), { code: "SECRETS_HIDDEN", suggestions: ["Nothing was sent", SHOW_SECRETS_HINT] });
+  assert.equal(f.credentialCalls.length + sends, 0);
+  assert.equal((await session.rawWrite({ ...args, profile: { ...appProfile, showSecrets: true } })).kind, "success");
+  assert.equal(sends, 1);
+});
+
+test("sorts each Graph route into returns a secret or not", () => {
+  const yes: [string, string, Record<string, string>?][] = [
+    ["POST", "/applications/a/addPassword"], ["post", "/applications/a/Microsoft.Graph.AddPassword()"], ["POST", "/applications/a/%61ddPassword"],
+    ["POST", "/users/a/authentication/temporaryAccessPassMethods"], ["POST", "/users/a/authentication/passwordMethods/p/resetPassword"],
+    ["GET", "/informationProtection/bitlocker/recoveryKeys/k", { $select: "key" }], ["GET", "/informationProtection/bitlocker/recoveryKeys/k", { $SELECT: "id, key" }],
+    ["GET", "/directory/deviceLocalCredentials/d", { $select: "credentials" }],
+    ["POST", "/applications/a/ADDPASSWORD/"], ["POST", "/applications/a/addPassword."], ["POST", "/applications/a/addPassword,"],
+    ["POST", "/applications/a/addPassword%20"], ["POST", "/applications/a/addPassword%2C%20."], ["POST", "/applications/a/addPassword/."],
+    ["POST", "/applications/a//addPassword"], ["POST", "/applications/a/addPassword;x=1"], ["POST", "/applications/a/b/../addPassword"],
+    ["GET", "/informationProtection/bitlocker/recoveryKeys/./k", { $select: "key" }],
+    ["GET", "/informationProtection/bitlocker/recoveryKeys/k", { $select: "id", $SELECT: "key" }], ["GET", "/informationProtection/bitlocker/recoveryKeys/k", { $select: "*" }],
+    ["GET", "/informationProtection/bitlocker/recoveryKeys", { $select: "key" }], ["GET", "/informationProtection/bitlocker/recoveryKeys/k/key"],
+    ["GET", "/directory/deviceLocalCredentials", { $Select: "id,credentials" }], ["GET", "/directory/deviceLocalCredentials/d/credentials"],
+    ["POST", "/applications/a/microsoft.graph.Microsoft.Graph.addPassword"],
+    ["GET", "/informationProtection/bitlocker/recoveryKeys('k')/key"], ["GET", "/informationProtection/bitlocker/recoveryKeys(id='k')/key/$value"],
+    ["GET", "/informationProtection/bitlocker/recoveryKeys/k/key/$value"], ["GET", "/informationProtection/bitlocker/recoveryKeys(%27k%27)", { $select: "key" }],
+    ["GET", "/directory/deviceLocalCredentials('d')/credentials"], ["GET", "/directory/deviceLocalCredentials('d')/credentials/$value"], ["GET", "/directory/deviceLocalCredentials('d')", { $select: "*" }],
+  ];
+  const no: [string, string, Record<string, string>?][] = [
+    ["POST", "/applications/a/addKey"], ["POST", "/applications/a/removePassword"], ["POST", "/me/changePassword"], ["DELETE", "/users/a/authentication/temporaryAccessPassMethods/t"],
+    ["GET", "/users/a/authentication/temporaryAccessPassMethods"], ["GET", "/informationProtection/bitlocker/recoveryKeys/k"], ["GET", "/informationProtection/bitlocker/recoveryKeys", { $select: "id" }],
+    ["GET", "/directory/deviceLocalCredentials/d"], ["GET", "/users/a/authentication/phoneMethods"],
+    ["GET", "/informationProtection/bitlocker/recoveryKeys('k')"], ["GET", "/directory/deviceLocalCredentials('d')/deviceName"], ["GET", "/directory/deviceLocalCredentials()"],
+  ];
+  for (const [method, path, query] of yes) assert.equal(returnsSecret(method, path, query), true, `${method} ${path}`);
+  for (const [method, path, query] of no) assert.equal(returnsSecret(method, path, query), false, `${method} ${path}`);
+});
+
+for (const status of [401, 403]) test(`a Graph ${status} reason is shown with its secrets hidden, and left out in a hosted run`, async () => {
+  const body = JSON.stringify({ error: { code: "Denied", message: "Denied for https://x.example/f?sig=realsecret&tempauth=realsecret2" } });
+  const refuse = async () => {
+    const f = fixture();
+    return new GraphSession(f.deps).rawWrite({ profile: appProfile, method: "PATCH", version: "v1.0", path: "/users/a", payload: {}, transport: async () => ({ status, headers: {}, body }) })
+      .then(() => assert.fail("must be refused"), (caught: unknown) => record(caught));
+  };
+  const shown = await refuse();
+  assert.ok(!JSON.stringify(shown).includes("realsecret"));
+  assert.equal(shown.message, `write refused by graph.microsoft.com (HTTP ${status}), nothing was changed: Denied for https://x.example/f?sig=***redacted***&tempauth=***redacted***`);
+  assert.deepEqual(shown.details, { httpStatus: status, graphCode: "Denied", graphMessage: "Denied for https://x.example/f?sig=***redacted***&tempauth=***redacted***" });
+  setVendorSecretMode("hosted");
+  try {
+    const hosted = await refuse();
+    assert.equal(hosted.message, `write refused by graph.microsoft.com (HTTP ${status}), nothing was changed`);
+    assert.deepEqual(hosted.details, status === 401 ? { httpStatus: status } : { httpStatus: status, graphCode: "Denied" });
+  } finally {
+    setVendorSecretMode("hidden");
+  }
+});
+
+test("the caller's own secret Graph echoes is hidden whole and as a whole word in that write's error, never inside other text", async () => {
+  const payload = { passwordProfile: { password: "Caller-Pass-1" }, displayName: "Caller-Pass-1" };
+  const write = (status: number, body: unknown) => {
+    const f = fixture();
+    return new GraphSession(f.deps).rawWrite({ profile: appProfile, method: "POST", version: "v1.0", path: "/users", payload, transport: async () => ({ status, headers: {}, body: JSON.stringify(body) }) });
+  };
+  const created = finished(await write(201, { id: "u", displayName: "Caller-Pass-1", note: "xCaller-Pass-1x", "Caller-Pass-1": "key" }));
+  assert.deepEqual(created.response, { id: "u", displayName: "***redacted***", note: "xCaller-Pass-1x", "Caller-Pass-1": "key" });
+  assert.equal(record(created).secretsHidden, undefined);
+  const error = await write(400, { error: { code: "Weak", message: "Password Caller-Pass-1 is too weak, unlike xCaller-Pass-1x" } }).then(() => assert.fail("must fail"), (caught: unknown) => record(caught));
+  assert.equal(record(error.details).graphMessage, "Password ***redacted*** is too weak, unlike xCaller-Pass-1x");
+  for (const status of [400, 403]) {
+    const cut = await write(status, { error: { code: "Weak", message: `${"x".repeat(289)} Caller-Pass-1 is too weak` } }).then(() => assert.fail("must fail"), (caught: unknown) => record(caught));
+    assert.ok(!JSON.stringify([cut.message, cut.details]).includes("Caller"), String(status));
+    assert.ok(String(record(cut.details).graphMessage).startsWith("x".repeat(289)));
+  }
+});
+
+test("a query name given twice in any letter case is refused, in api get and in $batch", async () => {
+  const f = fixture();
+  await withConfig({ soc: bare }, {}, () => assert.rejects(executeArgv(["api", "get", "/informationProtection/bitlocker/recoveryKeys/k", "--odata", "$select=id&$SELECT=key"], f.deps), { code: "VALIDATION_ERROR", message: "Duplicate query key $SELECT" }));
+  const session = new GraphSession(f.deps);
+  let sends = 0;
+  const batch = (url: string) => session.rawWrite({ profile: { ...appProfile, rawBatch: true }, method: "POST", version: "v1.0", path: "/$batch", payload: { requests: [{ id: "1", method: "GET", url }] }, transport: async () => { sends++; return json(200, { responses: [] }); } });
+  await assert.rejects(batch("/informationProtection/bitlocker/recoveryKeys/k?$select=id&$Select=key"), { code: "POLICY_DENIED", message: "Duplicate batch query key $Select" });
+  await assert.rejects(batch("/informationProtection/bitlocker/recoveryKeys/k?$select=*"), { code: "SECRETS_HIDDEN" });
+  assert.equal(sends, 0);
+  assert.equal(f.credentialCalls.length, 0);
+});
+
+test("text that assigns sig, tempauth or a token is hidden, a placeholder is not, and paging links stay", () => {
+  const hidden = ["token=realsecret", "token=***redacted***realsecret=", "sig=***redacted***YWJj=", "sig=abc", "tempauth=v1.abc", "access_token=abc", "https://x.example/f?tempauth=abc&x=1",
+    "a=1,token=abc", "header:sig=abc", "x|access_token=abc", "(token=abc)", "foo/token=abc", 'token="abc"', "a,sig=abc@example.com"];
+  for (const value of hidden) assert.deepEqual(finishRedaction(redactGraphValue({ note: value })).value, { note: "***redacted***" }, value);
+  assert.deepEqual(finishRedaction(redactGraphValue({ "@microsoft.graph.downloadUrl": "https://x.example/f?tempauth=abc" })).value, { "@microsoft.graph.downloadUrl": "***redacted***" });
+  for (const value of ["token=***redacted***", "token='***redacted***'", "mytoken=abc", "token=", "$skiptoken=abc", "$deltatoken=abc", "next_token=abc", "sync-token=abc"]) assert.deepEqual(finishRedaction(redactGraphValue({ note: value })).value, { note: value }, value);
+  const paging = { "@odata.deltaLink": "https://graph.microsoft.com/v1.0/drive/root/delta?token=next", "@odata.nextLink": "https://graph.microsoft.com/v1.0/users?$skiptoken=next" };
+  assert.deepEqual(finishRedaction(redactGraphValue(paging)).value, paging);
+  for (const name of ["tempauth", "access_token", "id_token", "refresh_token", "sig"]) {
+    assert.deepEqual(finishRedaction(redactGraphValue({ "@odata.nextLink": `https://graph.microsoft.com/v1.0/users?${name}=abc` })).value, { "@odata.nextLink": "***redacted***" }, name);
+  }
+  for (const [text, expected] of [['bad token="super secret value" kept', "bad token=***redacted*** kept"], ["bad password='it\\'s secret' kept", "bad password=***redacted*** kept"], ['bad token="never closed', "bad token=***redacted***"], ['token="***redacted***"', 'token="***redacted***"']] as const) {
+    assert.equal(hideGraphText(text), expected);
+  }
+  assert.deepEqual(finishRedaction(redactGraphValue({ hasSecrets: true, isPasswordSet: false, secret: true, password: null, passwords: [true, "p"] })).value,
+    { hasSecrets: true, isPasswordSet: false, secret: true, password: null, passwords: [true, "***redacted***"] });
+});
+
+test("a describing word right before a secret word keeps the value readable", () => {
+  const readable = { next_token: "page2", "resp.next_token": "page3", prevToken: "page1", sync_token: "s1", skipToken: "k", has_password: "yes", "meta.has_password": "no" };
+  assert.deepEqual(finishRedaction(redactGraphValue(readable)).value, readable);
+  assert.deepEqual(finishRedaction(redactGraphValue({ accessToken: "a", this_password: "b", nextTokenSecret: "c" })).value, { accessToken: "***redacted***", this_password: "***redacted***", nextTokenSecret: "***redacted***" });
+});
+
+test("a Graph 401 or 403 page that is not Graph's own error shape makes no refusal claim", async () => {
+  for (const status of [401, 403]) {
+    const f = fixture();
+    const error = await new GraphSession(f.deps).rawWrite({ profile: appProfile, method: "PATCH", version: "v1.0", path: "/users/a", payload: {}, transport: async () => ({ status, headers: {}, body: "<html>proxy says no</html>" }) })
+      .then(() => assert.fail("must fail"), (caught: unknown) => record(caught));
+    assert.doesNotMatch(String(error.message), /nothing was changed/);
+    assert.ok(strings(error.suggestions).some(line => line.includes("Read back the target")), String(error.suggestions));
+  }
+});
+
+test("a Graph reason is hidden before it is cut, so no part of the tool's own secret is left", async () => {
+  registerSecret("own-edge-secret-0123456789");
+  const f = fixture();
+  const body = JSON.stringify({ error: { code: "Denied", message: `${"a".repeat(290)}own-edge-secret-0123456789` } });
+  const error = await new GraphSession(f.deps).rawWrite({ profile: appProfile, method: "PATCH", version: "v1.0", path: "/users/a", payload: {}, transport: async () => ({ status: 403, headers: {}, body }) })
+    .then(() => assert.fail("must fail"), (caught: unknown) => record(caught));
+  assert.doesNotMatch(JSON.stringify(error), /own-edge/);
+});
+
+for (const path of ["/applications/a/addKey", "/applications/a/federatedIdentityCredentials", "/users/a/changePassword"]) test(`raw POST ${path} only sets a credential and is an ordinary write`, async () => {
+  const f = fixture();
+  const session = new GraphSession(f.deps);
+  let sends = 0;
+  assert.equal((await session.rawWrite({ profile: appProfile, method: "POST", version: "v1.0", path, payload: {}, transport: async () => { sends++; return json(200, {}); } })).kind, "success");
+  assert.equal(sends, 1);
+});
+
+for (const path of ["/$batch", "/%24batch"]) test(`raw batch ${path} is refused by rawBatch: false before credentials or transport, and allowed without it`, async () => {
   const f = fixture();
   const session = new GraphSession(f.deps);
   const payload = { requests: [{ id: "1", method: "GET", url: "/users?$skiptoken=opaque-value&$top=5" }] };
   const sent: { method: string; url: string; body?: string }[] = [];
   const args = { profile: appProfile, method: "POST" as const, version: "v1.0", path, payload, transport: async (request: (typeof sent)[number]) => { sent.push(request); return json(200, { responses: [{ id: "1", status: 200 }] }); } };
-  await assert.rejects(session.rawWrite(args), { code: "POLICY_DENIED" });
+  await assert.rejects(session.rawWrite({ ...args, profile: { ...appProfile, rawBatch: false } }), { code: "POLICY_DENIED" });
   assert.equal(f.credentialCalls.length, 0);
   assert.equal(sent.length, 0);
-  const result = await session.rawWrite({ ...args, profile: { ...appProfile, rawBatch: true } });
+  const result = finished(await session.rawWrite(args));
   assert.deepEqual(result, { kind: "success", status: 200, response: { responses: [{ id: "1", status: 200 }] } });
   assert.equal(sent.length, 1);
   assert.equal(sent[0]!.method, "POST");
@@ -413,7 +569,7 @@ test("raw writes are sent without write opt-in, preview, confirmation or journal
     const f = fixture();
     const sent: { method: string; url: string; body?: string }[] = [];
     const session = new GraphSession(f.deps);
-    const result = await session.rawWrite({ profile: appProfile, method: "PATCH", version: "v1.0", path: "/users/a", payload: { displayName: "Adele" }, transport: async request => { sent.push(request); return { status: 200, headers: {}, body: '{"id":"a","key":"secret","temporaryAccessPass":"pass-value"}' }; } });
+    const result = finished(await session.rawWrite({ profile: appProfile, method: "PATCH", version: "v1.0", path: "/users/a", payload: { displayName: "Adele" }, transport: async request => { sent.push(request); return { status: 200, headers: {}, body: '{"id":"a","key":"secret","temporaryAccessPass":"pass-value"}' }; } }));
     assert.deepEqual(result, { kind: "success", status: 200, response: { id: "a", key: "***redacted***", temporaryAccessPass: "***redacted***" } });
     assert.equal(sent.length, 1);
     assert.equal(sent[0]!.method, "PATCH");
@@ -845,6 +1001,270 @@ test("api writes are refused by an explicitly set MG_AXI_READ_ONLY", async () =>
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+async function withConfig(profiles: Record<string, unknown>, env: Record<string, string>, run: () => Promise<void>) {
+  const dir = mkdtempSync(join(tmpdir(), "mg-axi-settings-"));
+  const config = join(dir, "config.json");
+  const names = ["MG_AXI_CONFIG", ...Object.keys(env)];
+  const previous = Object.fromEntries(names.map(name => [name, process.env[name]]));
+  writeFileSync(config, JSON.stringify({ version: 1, defaultProfile: Object.keys(profiles)[0], profiles }), { mode: 0o600 });
+  Object.assign(process.env, { MG_AXI_CONFIG: config }, Object.fromEntries(Object.entries(env).map(([name, value]) => [name, value.replace("<dir>", dir)])));
+  try { await run(); } finally {
+    for (const name of names) { if (previous[name] === undefined) delete process.env[name]; else process.env[name] = previous[name]; }
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const bare = { mode: "application", tenantId: tenant, clientId: client, cloud: "commercial", auth: "federated", token: { env: "MG_AXI_TOKEN" } } as const;
+
+test("only MG_AXI_HOSTED marks a run hosted, whatever the profile is named", () => withConfig({ artium: bare }, { MG_AXI_READ_ONLY: "false", MG_AXI_WRITE_LOG: "<dir>/writes.log", MG_AXI_HOSTED: "0" }, async () => {
+  assert.equal(isHosted(new Profiles().resolve().profile), false);
+  process.env.MG_AXI_HOSTED = "yes";
+  assert.throws(() => new Profiles().resolve(), { code: "CONFIG_INVALID" });
+  process.env.MG_AXI_HOSTED = "1";
+  assert.equal(isHosted(new Profiles().resolve().profile), true);
+}));
+
+test("hosted by Artium without settings keeps the 0.1 defaults and redaction", () => withConfig({ soc: bare }, { MG_AXI_HOSTED: "1" }, async () => {
+  const selected = new Profiles().resolve();
+  assert.equal(isHosted(selected.profile), true);
+  assert.deepEqual(selected.profile.writes, { allowWrites: false, operations: [] });
+  assert.deepEqual([selected.profile.enabledPacks, selected.profile.sensitiveAreas, selected.profile.preview, selected.profile.rawBatch], [["entra"], [], false, false]);
+  const f = fixture();
+  const sent: string[] = [];
+  const mutationTransport = async (request: { url: string }) => { sent.push(new URL(request.url).pathname); return { status: 200, headers: {}, body: JSON.stringify({ keyId: "k", secretText: "vendor-secret" }) }; };
+  const created = record(await executeArgv(["api", "post", "/applications/a/addPassword", "--body", "{}"], { ...f.deps, mutationTransport }));
+  assert.deepEqual(created.response, { keyId: "k", secretText: "***redacted***" });
+  assert.equal(created.secretsHidden, undefined);
+  await assert.rejects(executeArgv(["api", "post", "/$batch", "--body", JSON.stringify({ requests: [{ id: "1", method: "GET", url: "/users" }] })], { ...f.deps, mutationTransport }), { code: "POLICY_DENIED" });
+  await assert.rejects(executeArgv(["api", "get", "/users/a/messages"], f.deps), { code: "POLICY_DENIED" });
+  assert.deepEqual(sent, ["/v1.0/applications/a/addPassword"]);
+}));
+
+test("a hosted run without new settings prints the 0.1 hints and hook columns", async () => {
+  const hints = async (argv: string[], code: string) => {
+    const f = fixture();
+    const error = await executeArgv(argv, { ...f.deps, mutationTransport: async () => assert.fail("must not send") }).then(() => assert.fail(`${argv.join(" ")} must be refused`), (caught: unknown) => record(caught));
+    assert.equal(error.code, code);
+    return error.suggestions;
+  };
+  await withConfig({ soc: bare }, { MG_AXI_HOSTED: "1", MG_AXI_READ_ONLY: "false" }, async () => {
+    assert.deepEqual(await hints(["api", "get", "/users", "--api-version", "beta"], "POLICY_DENIED"), ["Enable preview explicitly for beta reads; v1.0 stays the default with no fallback"]);
+    assert.deepEqual(await hints(["api", "get", "/drives/d/root/children"], "POLICY_DENIED"), ["Mail and file content stay disabled unless explicitly enabled for the profile"]);
+    assert.deepEqual(await hints(["entra", "conditional-access", "policy", "update", "--id", tenant, "--state", "disabled", "--execute", "--confirm", tenant], "WRITES_DISABLED"),
+      ["Writes are disabled for this profile", "Enable named writes explicitly in the profile configuration; see README.md for the write gates"]);
+    const summary = record(decode(await hookSummary({ version: "0", configPath: process.env.MG_AXI_CONFIG, authPresence: () => "cached" })));
+    assert.deepEqual(records(summary.profiles), [{ name: "soc", tenant, auth: "cached", namedWrites: "disabled" }]);
+    const shown = record(record(await executeArgv(["profile", "show"])).profile);
+    assert.deepEqual([shown.enabledPacks, shown.preview, "writes" in shown, "rawBatch" in shown, "showSecrets" in shown], [["entra"], false, false, false, false]);
+  });
+  await withConfig({ soc: { ...bare, showSecrets: false, rawBatch: false, writes: { allowWrites: false, operations: [] } } }, { MG_AXI_HOSTED: "1" }, async () => {
+    const shown = record(record(await executeArgv(["profile", "show"])).profile);
+    assert.deepEqual([shown.writes, shown.rawBatch, shown.showSecrets], [{ allowWrites: false, operations: [] }, false, false]);
+  });
+  await withConfig({ soc: bare }, {}, async () => {
+    const shown = record(record(await executeArgv(["profile", "show"])).profile);
+    assert.deepEqual([shown.writes, shown.rawBatch, shown.showSecrets], [{ allowWrites: true }, true, false]);
+  });
+  await withConfig({ soc: { ...bare, writes: { allowWrites: true } } }, { MG_AXI_HOSTED: "1" }, async () => {
+    assert.throws(() => new Profiles().resolve(), { code: "CONFIG_INVALID", message: /Invalid write policy; use boolean allowWrites and an operations array$/ });
+  });
+});
+
+test("an empty switch is unset, and an invalid one fails every command, also with a file profile", async () => {
+  await withConfig({ soc: bare }, { MG_AXI_HOSTED: "", MG_AXI_SHOW_SECRETS: "" }, async () => {
+    assert.equal(isHosted(new Profiles().resolve().profile), false);
+    assert.equal(record(await executeArgv(["profile", "list"])).profiles !== undefined, true);
+  });
+  for (const env of [{ MG_AXI_SHOW_SECRETS: "maybe" }, { MG_AXI_HOSTED: "maybe" }] as Record<string, string>[]) await withConfig({ soc: bare }, env, async () => {
+    await assert.rejects(executeArgv(["profile", "list"]), { code: "CONFIG_INVALID" });
+  });
+});
+
+test("a standalone profile without settings hides returned secrets once, and showSecrets shows them", async () => {
+  const user = "33333333-3333-4333-8333-333333333333";
+  const answer = json(200, { id: user, displayName: "Adele", jobTitle: "AccountKey=vendor-secret" });
+  const show = () => executeArgv(["entra", "user", "show", "--id", user, "--select", "id,displayName,jobTitle"], fixture(answer).deps);
+  await withConfig({ soc: bare }, {}, async () => {
+    const hidden = record(await show());
+    assert.ok(!JSON.stringify(hidden).includes("vendor-secret"));
+    assert.equal(hidden.secretsHidden, SECRETS_HIDDEN_NOTICE);
+    assert.equal(JSON.stringify(hidden).split("showSecrets").length, 2);
+    const f = fixture();
+    await assert.rejects(executeArgv(["api", "post", "/applications/a/addPassword", "--body", "{}"], { ...f.deps, mutationTransport: async () => assert.fail("must not send") }), { code: "SECRETS_HIDDEN" });
+    assert.equal(f.credentialCalls.length, 0);
+  });
+  await withConfig({ soc: { ...bare, showSecrets: true } }, {}, async () => {
+    const shown = record(await show());
+    assert.ok(JSON.stringify(shown).includes("AccountKey=vendor-secret"));
+    assert.ok(!JSON.stringify(shown).includes("opaque-fixture-secret"));
+    assert.equal(shown.secretsHidden, undefined);
+  });
+});
+
+test("a hosted showSecrets false hides with the notice and refuses secret answers, and true shows them", async () => {
+  const user = "33333333-3333-4333-8333-333333333333";
+  const answer = json(200, { id: user, displayName: "Adele", jobTitle: "AccountKey=vendor-secret" });
+  const show = () => executeArgv(["entra", "user", "show", "--id", user, "--select", "id,displayName,jobTitle"], fixture(answer).deps);
+  await withConfig({ soc: { ...bare, showSecrets: false } }, { MG_AXI_HOSTED: "1" }, async () => {
+    assert.equal(record(await show()).secretsHidden, SECRETS_HIDDEN_NOTICE);
+    const f = fixture();
+    await assert.rejects(executeArgv(["api", "post", "/applications/a/addPassword", "--body", "{}"], { ...f.deps, mutationTransport: async () => assert.fail("must not send") }), { code: "SECRETS_HIDDEN" });
+  });
+  await withConfig({ soc: { ...bare, showSecrets: true } }, { MG_AXI_HOSTED: "1" }, async () => {
+    const shown = record(await show());
+    assert.ok(JSON.stringify(shown).includes("AccountKey=vendor-secret"));
+    assert.equal(shown.secretsHidden, undefined);
+  });
+});
+
+test("the notice appears only when a hidden value is in the printed answer", () => withConfig({ soc: bare }, {}, async () => {
+  const user = "33333333-3333-4333-8333-333333333333";
+  const answer = () => json(200, { id: user, displayName: "Adele", jobTitle: "AccountKey=vendor-secret", officeLocation: "***redacted***" });
+  const dropped = record(await executeArgv(["entra", "user", "show", "--id", user, "--select", "id,displayName"], fixture(answer()).deps));
+  assert.equal(dropped.secretsHidden, undefined);
+  const marker = record(await executeArgv(["entra", "user", "show", "--id", user, "--select", "id,officeLocation"], fixture(answer()).deps));
+  assert.equal(marker.secretsHidden, undefined);
+  const raw = record(await executeArgv(["api", "get", `/users/${user}`], fixture(answer()).deps));
+  assert.equal(raw.secretsHidden, SECRETS_HIDDEN_NOTICE);
+  assert.ok(!JSON.stringify(raw).includes("***hidden-"));
+}));
+
+test("phone numbers and every value type under a secret field follow the switch", async () => {
+  const body = { id: "m", phoneNumber: "+1 555 0100", phoneType: "mobile", pin: 1234, password: 1234, clientSecret: { value: "x" }, passwordRequired: true, secrets: ["a"], keyId: null };
+  const read = () => executeArgv(["api", "get", "/users/u/authentication/phoneMethods/m"], fixture(json(200, body)).deps);
+  await withConfig({ soc: bare }, {}, async () => {
+    const hidden = record(await read());
+    assert.deepEqual([hidden.phoneNumber, hidden.password, hidden.clientSecret, hidden.passwordRequired, hidden.secrets, hidden.keyId, hidden.pin], ["***redacted***", "***redacted***", "***redacted***", true, ["***redacted***"], null, 1234]);
+    assert.equal(hidden.secretsHidden, SECRETS_HIDDEN_NOTICE);
+  });
+  await withConfig({ soc: { ...bare, showSecrets: true } }, {}, async () => {
+    const shown = record(await read());
+    assert.deepEqual([shown.phoneNumber, shown.password, shown.passwordRequired], ["+1 555 0100", 1234, true]);
+  });
+  await withConfig({ soc: bare }, { MG_AXI_HOSTED: "1" }, async () => {
+    const legacy = record(await read());
+    assert.deepEqual([legacy.phoneNumber, legacy.password, legacy.clientSecret, legacy.passwordRequired, legacy.secrets], ["***redacted***", 1234, "***redacted***", true, ["a"]]);
+    assert.equal(legacy.secretsHidden, undefined);
+  });
+});
+
+test("a hidden row held in a cursor brings the notice on the page that prints it, and the cursor holds no mark", () => withConfig({ soc: bare }, {}, async () => {
+  const answer = json(200, { value: [{ id: "1" }, { id: "2", jobTitle: "AccountKey=vendor-secret" }] });
+  const first = record(await executeArgv(["api", "get", "/users", "--limit", "1"], fixture(answer).deps));
+  assert.equal(first.secretsHidden, undefined);
+  const cursor = Buffer.from(outputText(first.cursor), "base64url").toString("utf8");
+  assert.ok(!cursor.includes("***hidden-") && !cursor.includes("vendor-secret"));
+  const resumed = record(await executeArgv(["api", "get", "/users", "--cursor", outputText(first.cursor)], fixture(answer).deps));
+  assert.deepEqual(records(resumed.value)[0]!.jobTitle, "***redacted***");
+  assert.equal(resumed.secretsHidden, SECRETS_HIDDEN_NOTICE);
+}));
+
+test("a write preview hides the caller's secrets with showSecrets on, without the notice", () => {
+  setVendorSecretMode("shown");
+  try {
+    const preview = finishRedaction(withSecretsNotice({ payload: hideGraphValue({ passwordProfile: { password: "caller-secret" }, displayName: "Adele" }) })).value;
+    assert.deepEqual(preview, { payload: { passwordProfile: { password: "***redacted***" }, displayName: "Adele" } });
+  } finally { setVendorSecretMode("hidden"); }
+});
+
+test("the tool's own credential is hidden in its base64, base64url, URL and JSON forms", () => {
+  const secret = "own~credential/value+with?chars\\";
+  registerSecret(secret);
+  for (const offset of ["", "a", "ab"]) {
+    const encoded = Buffer.from(`${offset}${secret}tail`).toString("base64");
+    assert.ok(!redactSecrets(encoded).includes(Buffer.from(secret).toString("base64").slice(4, -4)), offset);
+    assert.ok(!redactSecrets(`x${Buffer.from(`${offset}${secret}`).toString("base64url")}`).includes(Buffer.from(`${offset}${secret}`).toString("base64url").slice(8, -4)), offset);
+  }
+  assert.equal(redactSecrets(encodeURIComponent(secret)), "***redacted***");
+  assert.equal(redactSecrets(JSON.stringify(secret).slice(1, -1)), "***redacted***");
+  assert.equal(redactSecrets("short"), "short");
+});
+
+test("the tool's own secret is hidden URL-encoded with escapes in any letter case", () => {
+  const secret = "own?client>secret&value";
+  registerSecret(secret);
+  const encoded = encodeURIComponent(secret);
+  for (const variant of [encoded, encoded.toLowerCase(), encoded.replace("%3F", "%3f"), `x=${encoded.replace("%3E", "%3e")}&y=1`]) {
+    assert.doesNotMatch(redactSecrets(variant), /client%3e|secret%26/i, variant);
+    assert.ok(redactSecrets(variant).includes("***redacted***"), variant);
+  }
+  assert.equal(redactSecrets("%3f%3E unrelated"), "%3f%3E unrelated");
+  registerSecret("own(sec)ret!a/b*c'd");
+  for (const form of ["own%28sec%29ret%21a%2Fb%2Ac%27d", "own(sec)ret!a\\/b*c'd"]) assert.equal(redactSecrets(`x ${form} y`), "x ***redacted*** y", form);
+  for (const both of ['sec/ret"with\\esc\n12345', "a/b\\c/d-12345"]) {
+    registerSecret(both);
+    assert.equal(redactSecrets(JSON.stringify({ note: both }).replaceAll("/", "\\/")), '{"note":"***redacted***"}', both);
+  }
+  registerSecret("ééé€");
+  assert.equal(redactSecrets(`x ${Buffer.from("ééé€").toString("base64").slice(0, 12)} y`), "x ***redacted*** y");
+});
+
+test("the tool's own secret is hidden right after a percent sign, in every escape case, plain and base64", () => {
+  const secret = "ab12?cd34>ef56~~~>>>";
+  registerSecret(secret);
+  const url = encodeURIComponent(secret);
+  const core = Buffer.from(secret).toString("base64").slice(0, Math.floor(Buffer.byteLength(secret) * 8 / 6));
+  const cases = (form: string) => [form, form.replace(/%[0-9A-F]{2}/g, escape => escape.toLowerCase()), form.replace(/%[0-9A-F]{2}/, escape => escape.toLowerCase())];
+  for (const prefix of ["%", "%2", "%2f", "%%", "100%a"]) {
+    for (const form of [...cases(url), ...cases(encodeURIComponent(core)), core]) assert.equal(redactSecrets(`x ${prefix}${form} y`), `x ${prefix}***redacted*** y`, `${prefix}${form}`);
+  }
+});
+
+test("a secret is never kept because a placeholder sits beside it, on random layouts", () => {
+  let seed = 7;
+  const next = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31);
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  for (let round = 0; round < 300; round++) {
+    const own = Array.from({ length: 12 + next() % 20 }, () => alphabet[next() % alphabet.length]).join("");
+    registerSecret(own);
+    const encoded = Buffer.from(own).toString("base64");
+    const forms = [own, encoded, encoded.replace(/=+$/, ""), `AccountKey=${own}`, `token=${own}=`];
+    const pieces = ["***redacted***", "token=***redacted***", "AccountKey=***redacted***", "=", "==", ...forms];
+    const text = Array.from({ length: 2 + next() % 5 }, () => pieces[next() % pieces.length]).join(next() % 2 ? "" : " ") + forms[next() % forms.length];
+    const shown = redactSecrets(text);
+    assert.ok(!shown.includes(own), text);
+    assert.ok(!shown.includes(encoded.slice(0, Math.floor(own.length * 8 / 6))), text);
+    assert.deepEqual(finishRedaction(redactGraphValue({ note: `AccountKey=***redacted***vendor${round}YWJj=` })).value, { note: "***redacted***" });
+  }
+});
+
+test("a number under a plural secret word counts something and stays visible", () => {
+  assert.deepEqual(finishRedaction(redactGraphValue({ maxTokens: 5, tokenCount: 3, max_tokens: 7, primaryKeys: 2, password: 1234, accountKey: 9 })).value,
+    { maxTokens: 5, tokenCount: 3, max_tokens: 7, primaryKeys: 2, password: "***redacted***", accountKey: "***redacted***" });
+});
+
+test("truncation never cuts the finished placeholder either", () => {
+  assert.equal(cutBeforeMark("ab***redacted***cd", 5), 2);
+  assert.equal(cutBeforeMark("ab***redacted***cd", 16), 16);
+  const mark = hiddenMark();
+  assert.equal(cutBeforeMark(`ab${mark}cd`, 5), 2);
+  assert.equal(cutBeforeMark(`ab${mark}cd`, 2 + mark.length), 2 + mark.length);
+});
+
+test("a POST answer with a byte order mark reads as JSON", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(new Uint8Array([0xef, 0xbb, 0xbf, ...Buffer.from('{"ok":true}')]), { status: 200 })) as typeof fetch;
+  try {
+    const response = await fetchTransport({ method: "POST", url: "http://127.0.0.1:9/v1.0/security/runHuntingQuery", headers: {}, body: "{}" } as TransportRequest);
+    assert.deepEqual(JSON.parse(response.body), { ok: true });
+  } finally { globalThis.fetch = original; }
+});
+
+test("a value of any type is hidden under a name that ends in a secret word, and settings named after one stay visible", () => withConfig({ soc: bare }, {}, async () => {
+  const body = { id: "g", isAssignableToRole: true, passwordSyncEnabled: false, passwordValidityPeriodInDays: 90, passwordProfile: { forceChange: true, password: "p" }, sasToken: 1234, containerSas: { href: "x" }, containersasurl: "https://example.invalid/?sv=1" };
+  const output = record(await executeArgv(["api", "get", "/groups/g"], fixture(json(200, body)).deps));
+  assert.deepEqual([output.isAssignableToRole, output.passwordSyncEnabled, output.passwordValidityPeriodInDays, output.passwordProfile], [true, false, 90, { forceChange: true, password: "***redacted***" }]);
+  assert.deepEqual([output.sasToken, output.containerSas, output.containersasurl], ["***redacted***", "***redacted***", "***redacted***"]);
+}));
+
+test("profile create leaves every read/write and secrets setting out of the file", () => withConfig({ soc: bare }, {}, async () => {
+  const profiles = new Profiles();
+  profiles.create("batch", tenant, client, "commercial", false, { federated: true });
+  const stored = JSON.parse(readFileSync(profiles.path, "utf8"));
+  assert.deepEqual(stored.profiles.soc, bare);
+  for (const field of ["enabledPacks", "preview", "sensitiveAreas", "writes", "rawWrites", "rawBatch", "showSecrets"]) assert.equal(Object.hasOwn(stored.profiles.batch, field), false, field);
+}));
 
 test("missing api path fails with usage output", () => {
   const result = cli(["api", "get"]);

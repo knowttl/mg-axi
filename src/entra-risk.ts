@@ -4,6 +4,7 @@ import { DEFAULT_MAX_REQUESTS, DEFAULT_MAX_BYTES, DEFAULT_DEADLINE_MS, resolveSe
 import { DEFAULT_DELEGATED_SCOPES } from "./entra-audit-logs.js";
 import { listTotals } from "./list-totals.js";
 import type { AnyProfile } from "./profiles.js";
+import { cutBeforeMark } from "./redact.js";
 
 // READ-06: the Entra risky-user and risk-detection read mapping behind
 // `mg-axi entra risky-user list/show` and `mg-axi entra risk-detection
@@ -229,7 +230,7 @@ function boundedFilter(dateField: string, flags: RiskFlags, help: string): strin
 function truncateValue(value: unknown, full: boolean): { value: unknown; truncated: boolean } {
   const truncate = (text: string) => full || text.length <= TRUNCATE_AT
     ? { value: text, truncated: false }
-    : { value: `${text.slice(0, TRUNCATE_AT)}... (truncated, ${text.length} chars total)`, truncated: true };
+    : { value: `${text.slice(0, cutBeforeMark(text, TRUNCATE_AT))}... (truncated, ${text.length} chars total)`, truncated: true };
   if (typeof value === "string") return truncate(value);
   if (Array.isArray(value)) {
     const projected = value.map(entry => truncateValue(entry, full));

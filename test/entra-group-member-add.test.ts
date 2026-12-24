@@ -372,7 +372,7 @@ for (const state of [undefined, "false", 0, {}, []]) {
 
 test("a role-assignable group sends nothing with only --confirm", async () => {
   const f = fixture({ group: { ...plainGroup, isAssignableToRole: true } });
-  await assert.rejects(f.run({ execute: true, confirm: gid }), { code: "RISK_ACK_REQUIRED", message: /Nothing was sent/ });
+  await assert.rejects(f.run({ execute: true, confirm: gid }), { code: "RISK_ACK_REQUIRED", message: /The change was not sent/ });
   assert.equal(f.postRequests.length, 0);
   assert.equal(existsSync(f.journalPath), false);
 });
@@ -394,7 +394,7 @@ for (const [name, profile, profileName] of [
   const f = fixture({ group: { ...plainGroup, isAssignableToRole: true } });
   const digest = digestOf(await f.run({}));
   await assert.rejects(f.run({ execute: true, confirm: gid, "acknowledge-risk": digest }, profile as AnyProfile, profileName),
-    { code: "RISK_ACK_MISMATCH", message: /Nothing was sent/ });
+    { code: "RISK_ACK_MISMATCH", message: /The change was not sent/ });
   assert.equal(f.postRequests.length, 0);
 });
 
@@ -493,9 +493,9 @@ test("operation outside the configured scope is refused with zero mutation sends
   assert.equal(f.postRequests.length, 0);
 });
 
-test("missing hand-enabled writes key stays read-only with zero mutation sends", async () => {
+test("allowWrites false stays read-only with zero mutation sends", async () => {
   const f = fixture();
-  await assert.rejects(f.run({ execute: true, confirm: gid }, delegatedBase), { code: "WRITES_DISABLED" });
+  await assert.rejects(f.run({ execute: true, confirm: gid }, { ...delegatedBase, writes: { allowWrites: false } }), { code: "WRITES_DISABLED" });
   assert.equal(f.postRequests.length, 0);
   assert.throws(() => readFileSync(f.journalPath, "utf8"), /ENOENT/);
 });

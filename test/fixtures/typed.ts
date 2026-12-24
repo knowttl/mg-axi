@@ -3,6 +3,7 @@ import type { Credential, CredentialProvider } from "../../dist/auth.js";
 import type { DispatchOverrides } from "../../dist/cli.js";
 import type { AnyProfile } from "../../dist/profiles.js";
 import type { GraphTransport, TransportRequest, TransportResponse } from "../../dist/graph-session.js";
+import { finishRedaction } from "../../dist/redact.js";
 
 export type OutputRecord = Record<string, unknown>;
 export type CredentialStub = {
@@ -50,4 +51,9 @@ export function text(value: unknown): string {
 export function strings(value: unknown): string[] {
   assert.ok(Array.isArray(value));
   return value.map(text);
+}
+
+/** What the cli prints: a direct call leaves hidden values as marks until the output is finished. */
+export function finished<T>(value: T): T {
+  return finishRedaction(value).value;
 }

@@ -204,7 +204,7 @@ test("risk refusals keep their own guidance and suggestions", async t => {
     const row = records(record(await f.run(["--execute", "--confirm", f.confirm, ...extra])).results)[0]!;
     assert.equal(row.code, code);
     assert.match(String(row.guidance), code === "RISK_ACK_REQUIRED" ? /needs --acknowledge-risk with the preview digest/ : /does not match the current risk/);
-    assert.match(String(row.guidance), /Nothing was sent/);
+    assert.match(String(row.guidance), /The change was not sent/);
     assert.doesNotMatch(String(row.guidance), /never replay/);
     assert.deepEqual(row.suggestions, ["Preview again without --execute on this profile, check the warnings, and repeat --execute with the riskAcknowledgement value it prints"]);
   }
@@ -243,6 +243,16 @@ test("a secret in a rule file recipient is redacted in the warning and the refus
     assert.ok(JSON.stringify(shown).includes("The rule file sets forwardTo"));
     for (const part of secret.split(".")) assert.ok(!JSON.stringify(shown).toLowerCase().includes(part.toLowerCase()));
   }
+  assert.equal(f.writes.length, 0);
+});
+test("a preview hides a secret-shaped recipient in its warning even with showSecrets", async t => {
+  const secret = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJ0ZXN0In0", "c2lnbmF0dXJlLXZhbHVl"].join(".");
+  const f = fixture(t, "create", { payload: { ...rule, actions: forwardTo(`user+${secret}@contoso.example`) } });
+  Object.assign(f.configuration.profiles.soc!, { showSecrets: true });
+  writeFileSync(f.config, JSON.stringify(f.configuration));
+  const preview = record(await f.run());
+  assert.ok((preview.warnings as string[]).some(line => line.includes("The rule file sets forwardTo ***redacted***")));
+  for (const part of secret.split(".")) assert.ok(!JSON.stringify(preview).toLowerCase().includes(part.toLowerCase()));
   assert.equal(f.writes.length, 0);
 });
 test("two secrets in recipients on the rule show redacted and still give different digests", async t => {

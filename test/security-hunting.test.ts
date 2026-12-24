@@ -27,7 +27,7 @@ function fixture(t: TestContext, { kql = query, body = { schema, results: [{ Sub
   profiles.create("soc", tenant, client, "commercial", false);
   profiles.create("batch", tenant, client, "commercial", false, { federated: true });
   const value: ProfileConfig = JSON.parse(readFileSync(config, "utf8"));
-  if (enabled) for (const profile of Object.values(value.profiles)) profile.enabledPacks = ["security"];
+  for (const profile of Object.values(value.profiles)) profile.enabledPacks = enabled ? ["security"] : ["entra"];
   writeFileSync(config, JSON.stringify(value));
   writeFileSync(file, kql);
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -202,7 +202,7 @@ for (const args of [["--limit", "10001"], ["--limit", "0"], ["--timespan", "P31D
   });
 }
 
-test("hunting requires explicit security pack before credentials", async t => {
+test("hunting is refused before credentials when the profile lists packs without security", async t => {
   const f = fixture(t, { enabled: false });
   await assert.rejects(f.run(), { code: "POLICY_DENIED" });
   assert.equal(f.credentials.length, 0);
@@ -226,7 +226,7 @@ for (const body of [{}, { schema, results: null }, { schema: [{}], results: [] }
   await assert.rejects(f.run(), { code: "GRAPH_ERROR" });
 });
 
-test("raw api rejects security without the security pack before credentials", async t => {
+test("raw api rejects security before credentials when the profile lists packs without security", async t => {
   const f = fixture(t, { enabled: false });
   await assert.rejects(executeArgv(["api", "get", "/security/runHuntingQuery", "--config", f.config, "--profile", "soc", "--scopes", HUNTING_SCOPE], f.overrides), { code: "POLICY_DENIED" });
   assert.equal(f.credentials.length, 0);

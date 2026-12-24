@@ -1,8 +1,8 @@
 import { AxiError } from "axi-sdk-js";
 import type { CollectArgs, GraphSession, SessionOperation } from "./graph-session.js";
 import { listTotals } from "./list-totals.js";
-import { REDACTED } from "./graph-session.js";
 import type { AnyProfile } from "./profiles.js";
+import { cutBeforeMark, hiddenMark, vendorSecretMode } from "./redact.js";
 
 // EXT-03 data-policy-operations subfamily: the read mapping behind
 // `mg-axi entra data-policy-operation list/show/count`. Operation
@@ -106,7 +106,7 @@ function scopesFor(flags: DataPolicyFlags, defaults: string[], profile: AnyProfi
 function truncateValue(value: unknown, full: boolean): { value: unknown; truncated: boolean } {
   const truncate = (text: string) => full || text.length <= TRUNCATE_AT
     ? { value: text, truncated: false }
-    : { value: `${text.slice(0, TRUNCATE_AT)}... (truncated, ${text.length} chars total)`, truncated: true };
+    : { value: `${text.slice(0, cutBeforeMark(text, TRUNCATE_AT))}... (truncated, ${text.length} chars total)`, truncated: true };
   if (typeof value === "string") return truncate(value);
   if (Array.isArray(value) && value.every(entry => typeof entry === "string")) {
     const projected = value.map(truncate);
@@ -131,8 +131,9 @@ function project(
   let truncated = false;
   for (const field of fields) {
     if (!Object.hasOwn(source, field)) continue;
-    if (field === "storageLocation" && typeof source[field] === "string") {
-      projected[field] = REDACTED;
+    // An empty location stays empty, except in a hosted run, which keeps the 0.1 output.
+    if (field === "storageLocation" && typeof source[field] === "string" && vendorSecretMode() !== "shown" && (source[field] !== "" || vendorSecretMode() === "hosted")) {
+      projected[field] = hiddenMark();
       continue;
     }
     const result = truncateValue(source[field], full);

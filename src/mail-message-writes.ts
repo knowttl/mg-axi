@@ -1,5 +1,6 @@
 import { AxiError } from "axi-sdk-js";
-import { encodeGraphPathSegment, REDACTED, resolveSessionOperation, type GraphSession } from "./graph-session.js";
+import { encodeGraphPathSegment, resolveSessionOperation, type GraphSession } from "./graph-session.js";
+import { alreadyHidden } from "./redact.js";
 import { MAIL_MESSAGE_SCOPE, validateMailbox } from "./mail-authorization.js";
 import { mailText } from "./mail-output.js";
 import { mailWriteTargets, runMailWrites } from "./mail-write-runner.js";
@@ -63,7 +64,7 @@ export async function writeMailMessages(args: {
       return { [field]: field === "flag" ? { flagStatus: (row.flag as Record<string, unknown>).flagStatus } : row[field] };
     };
     const current = await read();
-    if (field === "categories" && flags.execute === true && (current.categories as string[]).includes(REDACTED)) {
+    if (field === "categories" && flags.execute === true && (current.categories as string[]).some(alreadyHidden)) {
       throw new AxiError("Cannot safely preserve redacted category names", "POLICY_DENIED");
     }
     const payload = transfer ? { destinationId: destination } : field === "categories" ? { categories: [...new Set([...(current.categories as string[]).filter(value => !remove.includes(value)), ...add])] }

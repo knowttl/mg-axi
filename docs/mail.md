@@ -2,8 +2,8 @@
 
 Contents: [Permissions and usage](#mail-pack) • [Scoped application setup](#scoped-application-setup)
 
-Manually add `"mail"` to the intended profile's `enabledPacks`, for example `"enabledPacks": ["entra", "mail"]`.
-Entra remains the default; enabling mail does not enable writes or downloads.
+A profile without `enabledPacks` includes the mail pack, and a profile that lists packs needs `"mail"` in that list, for example `"enabledPacks": ["entra", "mail"]`.
+Graph and Exchange permissions decide which mailboxes the identity reaches.
 Every mail command requires `--mailbox <user-id|upn|me>`.
 Standalone mg-axi supports delegated and scoped application access.
 Hosted mail through artium uses application sign-in only.
@@ -75,7 +75,7 @@ Delta sync, `$batch` and the Search API are outside those commands.
 For raw `$batch` access, see the [execution contract](execution.md).
 See the [generated skill](../skills/mg-axi/SKILL.md) and leaf `--help` for exact flags, no-op behavior and concurrency limits.
 
-Guarded downloads require `allowWrites` and their exact `writes.operations` entry, even though Graph access is a GET.
+Guarded downloads need `--execute` and an exact confirmation, so they are writes: `allowWrites: false` and `MG_AXI_READ_ONLY=1` refuse them, and a present `writes.operations` list must include them.
 Without `--execute` they preview without acquiring credentials.
 Execution repeats the attachment ID or message ID in `--confirm` and requires `--out` to name an absolute new file.
 Files are created exclusively, no-follow and 0600, capped at 50 MiB by reported size and streamed bytes; partial files are removed on failure.

@@ -59,8 +59,8 @@ export function riskAcknowledgement(profile: AnyProfile, profileName: string, fl
         const missing = acknowledged.length === 0;
         throw new AxiError(
           missing
-            ? `${input.target} carries a risk that needs --${ACKNOWLEDGE_RISK_FLAG} with the preview digest. ${input.summary}. Nothing was sent`
-            : `--${ACKNOWLEDGE_RISK_FLAG} does not match the current risk of ${input.target}, because the profile, target, payload or risk changed after the preview. ${input.summary}. Nothing was sent`,
+            ? `${input.target} carries a risk that needs --${ACKNOWLEDGE_RISK_FLAG} with the preview digest. ${input.summary}. The change was not sent`
+            : `--${ACKNOWLEDGE_RISK_FLAG} does not match the current risk of ${input.target}, because the profile, target, payload or risk changed after the preview. ${input.summary}. The change was not sent`,
           missing ? "RISK_ACK_REQUIRED" : "RISK_ACK_MISMATCH",
           ["Preview again without --execute on this profile, check the warnings, and repeat --execute with the riskAcknowledgement value it prints"],
         );

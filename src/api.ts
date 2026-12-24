@@ -1,7 +1,7 @@
 import { AxiError } from "axi-sdk-js";
 import { ApplicationAuth } from "./app-auth.js";
 import { DelegatedAuth } from "./auth.js";
-import { DEFAULT_MAX_BYTES, GraphSession, rawReadOperation, type GraphTransport } from "./graph-session.js";
+import { DEFAULT_MAX_BYTES, GraphSession, rawReadOperation, uniqueQuery, type GraphTransport } from "./graph-session.js";
 import type { AnyProfile } from "./profiles.js";
 
 const RAW_VERSIONS = ["v1.0", "beta"];
@@ -23,12 +23,9 @@ function rawPath(pathname: string): string {
 function parseQuery(raw: string | undefined): Record<string, string> {
   if (!raw) return {};
   const text = raw.startsWith("?") ? raw.slice(1) : raw;
-  const params = new URLSearchParams(text);
-  const out: Record<string, string> = Object.create(null);
-  for (const [key, value] of params) {
-    if (Object.hasOwn(out, key)) throw new AxiError(`Duplicate query key ${key}`, "VALIDATION_ERROR", ["Pass each query key once: --odata 'k=v&k2=v2'"]);
-    out[key] = value;
-  }
+  const out = uniqueQuery(new URLSearchParams(text), key => {
+    throw new AxiError(`Duplicate query key ${key}`, "VALIDATION_ERROR", ["Pass each query key once, in one letter case: --odata 'k=v&k2=v2'"]);
+  });
   if (!Object.keys(out).length && text.trim() !== "") throw new AxiError(`Invalid --odata '${raw}'`, "VALIDATION_ERROR", ["Example: --odata '$top=5&$select=id,displayName'"]);
   return out;
 }
@@ -116,7 +113,8 @@ export const fetchTransport: GraphTransport = async request => {
     } finally {
       reader.releaseLock();
     }
-    return { status: response.status, headers, body: Buffer.concat(chunks).toString("utf8") };
+    // TextDecoder drops a leading byte order mark, as response.text() does for the other answers.
+    return { status: response.status, headers, body: new TextDecoder().decode(Buffer.concat(chunks)) };
   }
   return { status: response.status, headers, body: await response.text() };
 };

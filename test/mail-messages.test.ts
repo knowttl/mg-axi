@@ -124,6 +124,18 @@ test("mailbox switches and oversized pages are refused", async t => {
   await assert.rejects(oversized.run(["--limit", "1"]), { code: "GRAPH_ERROR" });
 });
 
+test("message reads accept an explicit shared-mailbox scope for delegated profiles and refuse one for application profiles", async t => {
+  const f = fixture(t);
+  await f.run(["--scopes", "https://graph.microsoft.com/Mail.ReadBasic.Shared"]);
+  assert.deepEqual(f.credentials[0]![1], ["https://graph.microsoft.com/Mail.ReadBasic.Shared"]);
+  const g = fixture(t, () => ({ status: 200, headers: {}, body: JSON.stringify(details) }));
+  await g.show(["--scopes", "https://graph.microsoft.com/Mail.Read.Shared"]);
+  assert.deepEqual(g.credentials[0]![1], ["https://graph.microsoft.com/Mail.Read.Shared"]);
+  for (const read of [() => f.run(["--scopes", "https://graph.microsoft.com/Mail.ReadBasic.Shared"], "batch"), () => g.show(["--scopes", "https://graph.microsoft.com/Mail.Read.Shared"], "batch")]) {
+    await assert.rejects(read(), { code: "VALIDATION_ERROR" });
+  }
+});
+
 const details = { ...message, body: { contentType: "text", content: "Fixture body" },
   from: { emailAddress: { name: "Sender", address: "sender@contoso.example", unreviewed: "private-extra" } },
   toRecipients: [{ emailAddress: { address: mailbox } }],

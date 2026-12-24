@@ -72,7 +72,6 @@ for (const attachment of [false, true]) {
 
 for (const [name, options, extra, profile, mailbox] of [
   ["mail pack disabled", { packs: ["entra"] }, null],
-  ["writes disabled", { writes: { allowWrites: false, operations: ["mail.message.export"] } }, null],
   ["operation not opted in", { writes: { allowWrites: true, operations: ["other.operation"] } }, null],
   ["missing confirmation", {}, ["--execute"]],
   ["wrong confirmation", {}, ["--execute", "--confirm", "wrong"]],
@@ -81,6 +80,21 @@ for (const [name, options, extra, profile, mailbox] of [
   const f = fixture(t, false, options);
   await assert.rejects(f.run(extra ?? f.execute, profile, mailbox));
   assert.equal(f.credentials.length, 0); assert.equal(f.calls.length, 0); assert.equal(existsSync(f.out), false);
+});
+
+test("a download needs --execute and an exact confirmation, so allowWrites false and MG_AXI_READ_ONLY refuse it", async t => {
+  const f = fixture(t, false, { writes: { allowWrites: false, operations: ["mail.message.export"] } });
+  await assert.rejects(f.run(f.execute), { code: "WRITES_DISABLED" });
+  const open = fixture(t);
+  const previous = process.env.MG_AXI_READ_ONLY;
+  process.env.MG_AXI_READ_ONLY = "1";
+  try {
+    await assert.rejects(open.run(open.execute), { code: "WRITES_DISABLED" });
+  } finally {
+    if (previous === undefined) delete process.env.MG_AXI_READ_ONLY; else process.env.MG_AXI_READ_ONLY = previous;
+  }
+  assert.equal(f.calls.length + open.calls.length, 0);
+  assert.equal(existsSync(f.out) || existsSync(open.out), false);
 });
 
 for (const symlink of [false, true]) test(`existing ${symlink ? "symlink" : "file"} is never overwritten`, async t => {
@@ -97,15 +111,6 @@ test("delegated download from another mailbox goes to Graph and its 403 is passe
   await assert.rejects(f.run(f.execute, "soc", "other@contoso.example"));
   assert.ok(f.calls.length >= 1); assert.equal(existsSync(f.out), false);
   assert.ok(f.calls[0]!.url.includes("/users/other%40contoso.example/"));
-});
-
-test("forced read-only refuses downloads before credentials", async t => {
-  const prior = process.env.MG_AXI_READ_ONLY;
-  t.after(() => { if (prior === undefined) delete process.env.MG_AXI_READ_ONLY; else process.env.MG_AXI_READ_ONLY = prior; });
-  process.env.MG_AXI_READ_ONLY = "1";
-  const f = fixture(t);
-  await assert.rejects(f.run(f.execute));
-  assert.equal(f.credentials.length, 0); assert.equal(f.calls.length, 0);
 });
 
 test("item attachments can be saved", async t => {

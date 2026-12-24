@@ -241,9 +241,13 @@ test("mismatched --confirm is refused before credentials", async () => {
   } finally { teardown(state); }
 });
 
-test("profile without opt-in is refused with zero sends and zero reads", async () => {
+test("a profile with allowWrites false is refused with zero sends and zero reads", async () => {
   const state = setupProfiles();
   try {
+    const path = join(state.dir, "config.json");
+    const config = JSON.parse(readFileSync(path, "utf8"));
+    config.profiles.soc.writes = { allowWrites: false };
+    writeFileSync(path, JSON.stringify(config));
     const f = fixture();
     await assert.rejects(executeArgv(revokeArgs(userId, ["--execute", "--confirm", userId]), f.overrides), { code: "WRITES_DISABLED" });
     assert.equal(f.mutRequests.length, 0);

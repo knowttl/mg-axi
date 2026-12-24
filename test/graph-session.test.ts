@@ -1,11 +1,11 @@
-import { record, text as outputText, strings, delegatedProvider, type RawResponseHandler } from "./fixtures/typed.ts";
+import { finished, record, text as outputText, strings, delegatedProvider, type RawResponseHandler } from "./fixtures/typed.ts";
 import type { GraphTransport, RawDigest, TransportRequest, TransportResponse } from "../dist/graph-session.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { ApplicationAuth } from "../dist/app-auth.js";
 import { DelegatedAuth } from "../dist/auth.js";
-import { authorizeUrl, GraphSession, resolveSessionOperation } from "../dist/graph-session.js";
+import { authorizeUrl, GraphSession, redactGraphValue, resolveSessionOperation } from "../dist/graph-session.js";
 import { listScopedMembers, showScopedMember } from "../dist/entra-roles.js";
 import { listAuthContexts, showAuthStrengthPolicy } from "../dist/entra-conditional-access.js";
 import { listLifecyclePolicies } from "../dist/entra-group-lifecycle.js";
@@ -98,23 +98,33 @@ test("a raw digest tells redacted values apart and belongs to the answer that wa
   const shown = await read(json(200, { value: jwt("eyJzdWIiOiJ0ZXN0In0") }), first);
   assert.deepEqual(await read(json(200, { value: jwt("eyJzdWIiOiJvdGhlciJ9") }), second), shown);
   assert.match(String(first.value), /^[0-9a-f]{64}$/); assert.notEqual(first.value, second.value);
-  await read((_request, count) => count === 1 ? json(429, { value: "early" }, { "retry-after": "1" })
-    : count === 2 ? { status: 302, headers: { location: "/v1.0/users?$top=2" }, body: "" } : json(200, { value: jwt("eyJzdWIiOiJ0ZXN0In0") }), late);
+  await read((_request, count) => count === 1 ? json(429, { value: "early" }, { "retry-after": "1" }) : count === 2 ? json(503, { value: "busy" }, { "retry-after": "1" })
+    : count === 3 ? { status: 302, headers: { location: "/v1.0/users?$top=2" }, body: "" } : json(200, { value: jwt("eyJzdWIiOiJ0ZXN0In0") }), late);
   assert.equal(late.value, first.value);
-  for (const body of ["", "private-value", '{"value":"private-value"}']) {
-    assert.equal(await read({ status: 204, headers: {}, body }, first), null);
+  for (const status of [204, 205]) for (const body of ["", "private-value", '{"value":"private-value"}']) {
+    assert.equal(await read({ status, headers: {}, body }, first), null);
     assert.equal(first.value, undefined);
     first.value = "stale";
   }
 });
-for (const [name, body, of] of [
-  ["the body is not JSON", "private-value", (value: unknown) => value],
-  ["the pick throws", '{"value":"private-value"}', (value: unknown) => { throw new Error(JSON.stringify(value)); }],
+
+test("a raw digest is kept only for an answer that met the deadline", async () => {
+  let now = 0;
+  const rawDigest: RawDigest = { of: body => body };
+  const f = fixture((_request: unknown) => { now = 10 * 60_000; return json(200, { value: "late" }); });
+  await assert.rejects(f.session.execute({ profile: appProfile, operation: users, rawDigest, clock: { now: () => now, sleep: async () => {} } }), { code: "GRAPH_ERROR" });
+  assert.equal(rawDigest.value, undefined);
+});
+
+for (const [name, body, of, message] of [
+  ["the body is not JSON", "private-value", (value: unknown) => value, /non-JSON success body/],
+  ["the pick throws", '{"value":"private-value"}', (value: unknown) => { throw new Error(JSON.stringify(value)); }, /without the reviewed fields/],
 ] as const) test(`a raw digest never lets the body into an error when ${name}`, async () => {
   const rawDigest: RawDigest = { of, value: "stale" };
   await assert.rejects(fixture({ status: 200, headers: {}, body }).session.execute({ profile: appProfile, operation: users, rawDigest }), error => {
     assert.equal(record(error).code, "RESPONSE_INVALID");
-    assert.doesNotMatch(`${String(error)} ${JSON.stringify(error)} ${String((error as Error).cause)}`, /private-value/);
+    assert.match((error as Error).message, message);
+    assert.doesNotMatch(`${String(error)} ${JSON.stringify(error)} ${String((error as Error).cause)} ${String((error as Error).stack)}`, /private-value/);
     return true;
   });
   assert.equal(rawDigest.value, undefined);
@@ -248,14 +258,14 @@ for (const [profile, scopeArgs] of [[delegatedProfile, { scopes }], [appProfile,
       { value: [{ customAccountResetCredentialsUrl: "***redacted***", customForgotMyPasswordText: "***redacted***" }] }],
   ] as const) test(`${profile.mode} success redacts sentinels in a ${name}`, async () => {
     const f = fixture(json(200, body));
-    assert.deepEqual(await f.session.execute({ profile, operation: users, ...scopeArgs }), expected);
+    assert.deepEqual(finished(await f.session.execute({ profile, operation: users, ...scopeArgs })), expected);
   });
 
   test(`${profile.mode} redirected success redacts sentinels`, async () => {
     const f = fixture((request, count) => count === 1
       ? { status: 302, headers: { location: "/v1.0/users?$top=2" }, body: "" }
       : json(200, { value: [{ id: "a", displayName: "AccountKey=fixture-secret" }] }));
-    assert.deepEqual(await f.session.execute({ profile, operation: users, ...scopeArgs }), {
+    assert.deepEqual(finished(await f.session.execute({ profile, operation: users, ...scopeArgs })), {
       value: [{ id: "a", displayName: "***redacted***" }],
     });
     assert.equal(f.requests.length, 2);
@@ -268,11 +278,11 @@ for (const [profile, scopeArgs] of [[delegatedProfile, { scopes: ["https://graph
 
   test(`${profile.mode} provider cursor excludes secrets from capped pages`, async () => {
     const f = fixture(json(200, { value: rows }));
-    const first = await f.session.collect({ profile, operation, ...scopeArgs, limit: 1 });
+    const first = finished(await f.session.collect({ profile, operation, ...scopeArgs, limit: 1 }));
     assert.deepEqual(first.value, [{ id: "Google", clientSecret: "***redacted***" }]);
     const cursor = JSON.parse(Buffer.from(outputText(first.cursor), "base64url").toString("utf8"));
     assert.deepEqual(cursor.buffered, [{ id: "buffered-provider", certificateData: "***redacted***", clientId: "provider-client" }, { id: "builtin" }]);
-    const resumed = await f.session.collect({ profile, operation, ...scopeArgs, cursor: first.cursor });
+    const resumed = finished(await f.session.collect({ profile, operation, ...scopeArgs, cursor: first.cursor }));
     assert.deepEqual(resumed.value, [{ id: "buffered-provider", certificateData: "***redacted***", clientId: "provider-client" }, { id: "builtin" }]);
     assert.equal(resumed.complete, true);
     assert.equal(f.requests.length, 1);
@@ -280,11 +290,11 @@ for (const [profile, scopeArgs] of [[delegatedProfile, { scopes: ["https://graph
 
   test(`${profile.mode} provider cursor scrubs legacy buffered secrets before returning or reserializing`, async () => {
     const f = fixture(json(200, { value: rows }));
-    const first = await f.session.collect({ profile, operation, ...scopeArgs, limit: 1 });
+    const first = finished(await f.session.collect({ profile, operation, ...scopeArgs, limit: 1 }));
     const cursor = JSON.parse(Buffer.from(outputText(first.cursor), "base64url").toString("utf8"));
     cursor.buffered = [rows[1], rows[0]];
     const legacyCursor = Buffer.from(JSON.stringify(cursor)).toString("base64url");
-    const resumed = await f.session.collect({ profile, operation, ...scopeArgs, cursor: legacyCursor, limit: 1 });
+    const resumed = finished(await f.session.collect({ profile, operation, ...scopeArgs, cursor: legacyCursor, limit: 1 }));
     assert.deepEqual(resumed.value, [{ id: "buffered-provider", certificateData: "***redacted***", clientId: "provider-client" }]);
     const next = JSON.parse(Buffer.from(outputText(resumed.cursor), "base64url").toString("utf8"));
     assert.deepEqual(next.buffered, [{ id: "Google", clientSecret: "***redacted***" }]);
@@ -491,7 +501,7 @@ test("application reads use the configured .default audience", async () => {
   const f = fixture(json(200, { value: [] }));
   await f.session.execute({ profile: appProfile, operation: users });
   assert.equal(f.requests[0]!.headers.Authorization, "Bearer opaque-fixture-secret");
-  assert.deepEqual(f.credentialCalls, [["acquire", { ...appProfile }, [audience]]]);
+  assert.deepEqual(f.credentialCalls, [["acquire", { ...appProfile, writes: { allowWrites: true }, rawBatch: true, showSecrets: false }, [audience]]]);
 });
 
 test("delegated reads require explicit scopes before HTTP", async () => {
@@ -635,7 +645,7 @@ test("sentinel values are redacted from translated errors", async () => {
   await assert.rejects(
     f.session.execute({ profile: delegatedProfile, operation: users, scopes }),
     error => {
-      const text = `${record(error).message} ${JSON.stringify(error)}`;
+      const text = finished(`${record(error).message} ${JSON.stringify(error)}`);
       return record(error).code === "GRAPH_ERROR" && !text.includes("eyJmaWtpZS1zZWNyZXQ") && !text.includes("opaque-fixture-secret") && text.includes("***redacted***");
     },
   );
@@ -778,4 +788,23 @@ test("continuation authorization re-authorizes the bound function argument", () 
     () => authorizeUrl(tenantByDomain, { domainName: "a/b" }, "https://graph.microsoft.com/v1.0/tenantRelationships/findTenantInformationByDomainName(domainName=%27a%2Fb%27)"),
     { code: "VALIDATION_ERROR" },
   );
+});
+
+test("the linear JWT check hides every string the old pattern hid, and no other, on random strings", () => {
+  const old = [/AccountKey=/i, /SharedAccessKey/i, /SharedAccessSignature/i, /[?&]sig=/i, /-----BEGIN/, /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/];
+  let seed = 11;
+  const next = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31);
+  const alphabet = ["e", "y", "J", "eyJ", ".", "-", "a", "_", " ", "="];
+  for (let round = 0; round < 20000; round++) {
+    const value = Array.from({ length: next() % 24 }, () => alphabet[next() % alphabet.length]).join("");
+    assert.equal(finished(redactGraphValue(value)) === "***redacted***", old.some(pattern => pattern.test(value)), value);
+  }
+});
+
+test("redaction scans large JWT-like and PEM-like input in linear time", () => {
+  for (const value of ["-eyJ".repeat(50000), "eyJa.".repeat(50000), "-----BEGI".repeat(50000)]) {
+    const start = performance.now();
+    redactGraphValue({ value });
+    assert.ok(performance.now() - start < 500, value.slice(0, 12));
+  }
 });

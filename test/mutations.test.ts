@@ -1,6 +1,7 @@
 import type { MutationTransport, MutationTransportRequest, MutationTransportResponse } from "../dist/mutations.js";
 import type { AnyProfile, DelegatedProfile } from "../dist/profiles.js";
-import { record, text as outputText, authFakes, delegatedProvider, type OutputRecord } from "./fixtures/typed.ts";
+import { validateApplicationProfile } from "../dist/profiles.js";
+import { finished, record, text as outputText, authFakes, delegatedProvider, type OutputRecord } from "./fixtures/typed.ts";
 import type { GraphTransport } from "../dist/graph-session.js";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -126,9 +127,9 @@ for (const [name, path, profile] of [
   assert.equal(f.requests.length, 1);
 });
 
-test("raw batch is refused unless the profile sets rawBatch", async () => {
+test("raw batch is refused when the profile sets rawBatch: false", async () => {
   const f = fixture();
-  await assert.rejects(sendRaw(f, appProfile, { method: "POST", version: "v1.0", path: "/v1.0/$batch", payload: { requests: [{ id: "1", method: "GET", url: "/users" }] } }), { code: "POLICY_DENIED" });
+  await assert.rejects(sendRaw(f, { ...appProfile, rawBatch: false }, { method: "POST", version: "v1.0", path: "/v1.0/$batch", payload: { requests: [{ id: "1", method: "GET", url: "/users" }] } }), { code: "POLICY_DENIED" });
   assert.equal(f.credentialCalls.length, 0);
   assert.equal(f.requests.length, 0);
 });
@@ -197,7 +198,7 @@ test("opening raw writes leaves named writes outside the operation allowlist gat
   const f = fixture();
   const profile = { ...appProfile, rawWrites: true, rawBatch: true, writes: { allowWrites: true, operations: [] } };
   await assert.rejects(f.coordinator(profile).execute(mutation, { readState: readState(), execute: true }), { code: "OPERATION_NOT_WRITABLE" });
-  await assert.rejects(f.coordinator({ ...appProfile, rawWrites: true }).execute(mutation, { readState: readState(), execute: true }), { code: "WRITES_DISABLED" });
+  await assert.rejects(f.coordinator({ ...appProfile, rawWrites: true, writes: { allowWrites: false } }).execute(mutation, { readState: readState(), execute: true }), { code: "WRITES_DISABLED" });
   assert.equal(f.requests.length, 0);
 });
 
@@ -244,17 +245,33 @@ test("group-member mutation rejects a reserved group binding before credentials"
   assert.equal(f.requests.length, 0);
 });
 
-test("read-only by default: no writes key means WRITES_DISABLED with zero sends", async () => {
+test("no writes key leaves named writes to Graph: the coordinator sends once on --execute", async () => {
   const f = fixture();
   const coordinator = f.coordinator(delegatedProfile);
-  await assert.rejects(coordinator.execute(mutation, { readState: readState() }), { code: "WRITES_DISABLED" });
+  assert.equal(coordinator.scope.allowWrites, true);
+  assert.equal(coordinator.scope.operations, undefined);
+  assert.equal((await coordinator.execute(mutation, { readState: readState(), scopes, execute: true })).kind, "success");
+  assert.equal(f.requests.length, 1);
+});
+
+test("allowWrites true without an operations list allows every named write", async () => {
+  const f = fixture();
+  const coordinator = f.coordinator({ ...delegatedProfile, writes: { allowWrites: true } });
+  assert.equal((await coordinator.execute(mutation, { readState: readState(), scopes, execute: true })).kind, "success");
+  assert.equal(f.requests.length, 1);
+});
+
+test("raw writes obey allowWrites: false like named writes", async () => {
+  const f = fixture({ handler: { status: 204, headers: {}, body: "" } });
+  await assert.rejects(sendRaw(f, { ...appProfile, writes: { allowWrites: false } }, { method: "PATCH", version: "v1.0", path: "/v1.0/users/one", payload: {} }), { code: "WRITES_DISABLED" });
   assert.equal(f.credentialCalls.length, 0);
   assert.equal(f.requests.length, 0);
+  assert.equal((await sendRaw(f, appProfile, { method: "PATCH", version: "v1.0", path: "/v1.0/users/one", payload: {} })).kind, "success");
 });
 
 test("exposed scope is frozen: tampering throws and gates still hold", async () => {
   const f = fixture();
-  const coordinator = f.coordinator(delegatedProfile);
+  const coordinator = f.coordinator({ ...delegatedProfile, writes: { allowWrites: false, operations: [] } });
   assert.ok(Object.isFrozen(coordinator.scope));
   assert.equal(coordinator.scope.allowWrites, false);
   assert.throws(() => (coordinator.scope.operations as string[]).push("mg.other.write"), TypeError);
@@ -387,10 +404,10 @@ test("forged sender authorization is refused under forced read-only", async () =
 
 test("preview shows the actual redacted change without sending or journaling", async () => {
   const f = fixture();
-  const seen = f.coordinator().preview(
+  const seen = finished(f.coordinator().preview(
     { ...mutation, payload: { text: "reviewed", password: "fixture-secret" } },
     { notes: ["previous synthetic note"], password: "fixture-secret" },
-  );
+  ));
   assert.equal(seen.url, "https://graph.microsoft.com/v1.0/fixture/notes");
   assert.equal(seen.noop, false);
   assert.match(outputText(seen.currentState), /previous synthetic note/);
@@ -690,4 +707,28 @@ test("raw api sends only GET for a mutation-shaped path", async () => {
   const application = new ApplicationAuth({ storage: "session-only", acquire: async () => ({ token: "t", expiresAt: Date.now() + 3_600_000, tenantId: tenant, clientId: client }) });
   await runApiGet({ path: "/users/fixture-id/revokeSignInSessions", apiVersion: "v1.0", profile: delegatedProfile, scopes: "https://graph.microsoft.com/User.RevokeSessions.All" }, { delegated, application, transport: f.transport as unknown as GraphTransport });
   assert.deepEqual(f.requests.map(request => request.method), ["GET"]);
+});
+
+test("a hosted profile keeps the 0.1 download gate under forced read-only or without write enablement", async () => {
+  const f = fixture();
+  const definition = { operation: "mail.message.export", method: "GET", version: "v1.0", path: "/v1.0/users/a/messages/m/$value", effect: "write", target: "m" } as const;
+  const options = { execute: true, confirm: "m", out: join(f.scratch, "download") };
+  const hosted = (writes: { allowWrites: boolean; operations: string[] }) => validateApplicationProfile({ ...appProfile, enabledPacks: ["entra", "mail"], writes }, undefined, true);
+  await assert.rejects(f.coordinator(hosted({ allowWrites: false, operations: ["mail.message.export"] })).download(definition, options), { code: "WRITES_DISABLED" });
+  const previous = process.env.MG_AXI_READ_ONLY;
+  process.env.MG_AXI_READ_ONLY = "1";
+  try {
+    await assert.rejects(f.coordinator(hosted({ allowWrites: true, operations: ["mail.message.export"] })).download(definition, options), { code: "WRITES_DISABLED" });
+  } finally {
+    if (previous === undefined) delete process.env.MG_AXI_READ_ONLY; else process.env.MG_AXI_READ_ONLY = previous;
+  }
+  assert.equal(f.credentialCalls.length + f.requests.length, 0);
+});
+
+test("a hosted profile keeps sending raw writes without write enablement, as in 0.1", async () => {
+  const f = fixture({ handler: { status: 204, headers: {}, body: "" } });
+  const hosted = validateApplicationProfile(appProfile, undefined, true);
+  assert.deepEqual(hosted.writes, { allowWrites: false, operations: [] });
+  assert.equal((await sendRaw(f, hosted, { method: "PATCH", version: "v1.0", path: "/v1.0/users/one", payload: {} })).kind, "success");
+  await assert.rejects(f.coordinator(hosted).execute(mutation, { readState: readState(), execute: true }), { code: "WRITES_DISABLED" });
 });

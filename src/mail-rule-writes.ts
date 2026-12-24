@@ -1,7 +1,7 @@
 import { open } from "node:fs/promises";
 import { constants } from "node:fs";
 import { AxiError } from "axi-sdk-js";
-import { encodeGraphPathSegment, redactGraphValue, resolveSessionOperation, type GraphSession, type RawDigest } from "./graph-session.js";
+import { encodeGraphPathSegment, hideGraphValue, redactGraphValue, resolveSessionOperation, type GraphSession, type RawDigest } from "./graph-session.js";
 import { MAIL_SETTINGS_SCOPE, validateMailbox } from "./mail-authorization.js";
 import { mailText } from "./mail-output.js";
 import { mailWriteTargets, runMailWrites } from "./mail-write-runner.js";
@@ -33,20 +33,20 @@ const actions: Record<string, (value: unknown) => boolean> = {
 };
 // Risk facts per action: recipients as sorted lower-case addresses, permanentDelete as true.
 // A recipient without an address, or a recipient action that is not a list, reads as "unknown".
-function recipientAddress(row: unknown, shown: boolean): string {
+function recipientAddress(row: unknown, shown: boolean, preview: boolean): string {
   const address = object(row) && object(row.emailAddress) ? row.emailAddress.address : undefined;
   if (typeof address !== "string" || !address.trim()) return "unknown";
   // Secret patterns depend on case, so redaction comes before lower-casing.
-  return (shown ? String(redactGraphValue(address)) : address).toLowerCase();
+  return (shown ? String((preview ? hideGraphValue : redactGraphValue)(address)) : address).toLowerCase();
 }
-function highRiskFacts(value: unknown, shown = false): RiskFacts {
+function highRiskFacts(value: unknown, shown = false, preview = false): RiskFacts {
   if (!object(value)) return {};
   const facts: RiskFacts = {};
   for (const key of HIGH_RISK_ACTIONS) {
     const item = value[key];
     if (item === undefined || item === null || (key === "permanentDelete" && item === false) || (Array.isArray(item) && item.length === 0)) continue;
     facts[key] = key === "permanentDelete" ? item === true ? true : "unknown"
-      : Array.isArray(item) ? item.map(row => recipientAddress(row, shown)).sort() : ["unknown"];
+      : Array.isArray(item) ? item.map(row => recipientAddress(row, shown, preview)).sort() : ["unknown"];
   }
   return facts;
 }
@@ -56,8 +56,9 @@ function digestPayload(payload: ObjectValue | undefined): unknown {
   if (!payload || !object(payload.actions)) return payload;
   return { ...payload, actions: { ...payload.actions, ...highRiskFacts(payload.actions) } };
 }
-function highRiskWarning(where: string, actions: unknown): string | undefined {
-  const facts = Object.entries(highRiskFacts(actions, true));
+// A preview hides secret-shaped addresses whatever showSecrets says.
+function highRiskWarning(where: string, actions: unknown, preview: boolean): string | undefined {
+  const facts = Object.entries(highRiskFacts(actions, true, preview));
   if (!facts.length) return undefined;
   const listed = facts.map(([key, item]) => Array.isArray(item) ? `${key} ${item.join(" ")}` : item === "unknown" ? `${key} unknown` : key);
   return `${where} ${listed.join(", ")}: forwarding and redirect send mail outside this mailbox and permanentDelete removes mail with no recovery. Check every recipient before acknowledging the risk`;
@@ -121,7 +122,7 @@ export async function writeMailRules(args: {
   const execute = acknowledgement.execute;
   const digests = new Map<string, string>();
   const payloadRisk = highRiskFacts(payload?.actions);
-  const payloadWarning = highRiskWarning("The rule file sets", payload?.actions);
+  const payloadWarning = highRiskWarning("The rule file sets", payload?.actions, !execute);
   if (payloadWarning) warnings.push(payloadWarning);
   const operation = command.replaceAll(" ", ".");
   // Deleting a rule removes its forwarding, so a delete carries no risk to acknowledge.
@@ -129,7 +130,7 @@ export async function writeMailRules(args: {
   // recipients tells two recipients apart that both show as redacted.
   const assess = (id: string, actions?: unknown, currentDigest?: string): void => {
     if (deleting) return;
-    const current = highRiskFacts(actions), currentWarning = highRiskWarning(`Rule ${id} currently has`, actions);
+    const current = highRiskFacts(actions), currentWarning = highRiskWarning(`Rule ${id} currently has`, actions, !execute);
     if (Object.keys(current).length && !currentDigest) throw new AxiError("Graph returned rule actions that could not be compared", "GRAPH_ERROR");
     if (currentWarning && !warnings.includes(currentWarning)) warnings.push(currentWarning);
     const risk = Object.keys(payloadRisk).length || Object.keys(current).length ? { proposed: payloadRisk, current, currentDigest } : null;
@@ -159,15 +160,17 @@ export async function writeMailRules(args: {
     },
   } }) });
   const output = mailText(flags.full === true);
+  // A preview hides secret values whatever showSecrets says, an executed result follows it.
+  const shown = execute ? redactGraphValue : hideGraphValue;
   for (const row of result.results) {
     for (const [key, value] of Object.entries(row)) {
-      if (typeof value === "string") row[key] = output.text(String(redactGraphValue(value)));
-      else if (Array.isArray(value) && value.every(item => typeof item === "string")) row[key] = value.map(item => output.text(String(redactGraphValue(item))));
+      if (typeof value === "string") row[key] = output.text(String(shown(value)));
+      else if (Array.isArray(value) && value.every(item => typeof item === "string")) row[key] = value.map(item => output.text(String(shown(item))));
     }
-    if (object(row.preview)) for (const [key, value] of Object.entries(row.preview)) if (typeof value === "string") row.preview[key] = output.text(String(redactGraphValue(value)));
+    if (object(row.preview)) for (const [key, value] of Object.entries(row.preview)) if (typeof value === "string") row.preview[key] = output.text(String(hideGraphValue(value)));
   }
   const riskAcknowledgement = [...digests.values()].join(",");
-  return { ...result, ...(warnings.length ? { warnings: warnings.map(line => output.text(String(redactGraphValue(line)))) } : {}),
+  return { ...result, ...(warnings.length ? { warnings: warnings.map(line => output.text(String(shown(line)))) } : {}),
     ...(!execute && riskAcknowledgement ? { riskAcknowledgement } : {}), help: [...output.help(), "Rule writes require delegated MailboxSettings.Read for safety reads and MailboxSettings.ReadWrite for writes; application mode requires scoped Exchange Application MailboxSettings.ReadWrite, with no MailboxSettings.* application grant in Entra",
     ...(execute ? [] : ["Repeat with --execute and --confirm repeating the file displayName or every --ids target in identical order"]),
     ...(!execute && riskAcknowledgement ? [`The risk above needs --${ACKNOWLEDGE_RISK_FLAG} ${riskAcknowledgement} on the --execute run. A new preview is needed when the rule, the file or the risk changes`] : []),

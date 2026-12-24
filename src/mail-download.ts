@@ -51,7 +51,8 @@ export async function saveMailBytes(args: { path: string; url: string; token: st
         if (size > 65536) throw new Error();
         chunks.push(chunk);
       }
-      const metadata = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+      // TextDecoder drops a leading byte order mark, as response.text() does.
+      const metadata = JSON.parse(new TextDecoder().decode(Buffer.concat(chunks))) as Record<string, unknown>;
       if (!["#microsoft.graph.fileAttachment", "#microsoft.graph.itemAttachment"].includes(String(metadata["@odata.type"]))) throw new AxiError("Reference or unknown attachment types cannot be saved", "POLICY_DENIED");
       if (!Number.isSafeInteger(metadata.size) || Number(metadata.size) < 0 || Number(metadata.size) > MAX_DOWNLOAD_BYTES) throw new AxiError("Reported attachment size exceeds 50 MiB or is invalid", "DOWNLOAD_TOO_LARGE");
     }

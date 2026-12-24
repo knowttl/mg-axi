@@ -37,7 +37,8 @@ export async function readMailMessages(session: GraphSession, flags: Record<stri
   } else if (flags.filter !== undefined) query.$filter = String(flags.filter);
   else if (flags.conversation !== undefined) query.$filter = `conversationId eq '${String(flags.conversation).replaceAll("'", "''")}'`;
   else query.$orderby = "receivedDateTime desc";
-  const result = await session.collect({ profile, operation, params, query, scopes: profile.mode === "delegated" ? [MAIL_FOLDER_SCOPE] : undefined,
+  if (profile.mode === "application" && flags.scopes !== undefined) throw new AxiError("Application profiles cannot specify delegated scopes", "VALIDATION_ERROR", [help]);
+  const result = await session.collect({ profile, operation, params, query, scopes: profile.mode === "delegated" ? flags.scopes === undefined ? [MAIL_FOLDER_SCOPE] : String(flags.scopes).split(",").map(scope => scope.trim()) : undefined,
     limit, budget: { maxRequests: 1 }, cursor: flags.cursor === undefined ? undefined : String(flags.cursor) });
   const output = mailText(flags.full === true);
   const text = output.text;

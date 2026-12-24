@@ -6,10 +6,11 @@ import { AxiError, runAxiCli } from "axi-sdk-js";
 import { installHooksWithoutCodexConfig, userHookTargets } from "./hook-install.js";
 import { LEAVES, home, groupHelp, leafHelp, operationFor, resolveCommand, DESCRIPTION, TOP_LEVEL_HELP } from "./catalogue.js";
 import { VERSION } from "./version.js";
-import { Profiles } from "./profiles.js";
+import { defaultSecretMode, Profiles } from "./profiles.js";
 import { skillHint } from "./skill-hint.js";
 import { authStatus } from "./auth-status.js";
-import { redactSecrets } from "./redact.js";
+import { finishRedaction, redactSecrets, setVendorSecretMode, withSecretsNotice } from "./redact.js";
+import { commandEffect } from "./docs.js";
 import { queryHunting } from "./security-hunting.js";
 import { readMailFolders } from "./mail-folders.js";
 import { readMailMessages } from "./mail-messages.js";
@@ -168,7 +169,25 @@ async function readCursor(cursor: string | undefined): Promise<string | undefine
   return Buffer.concat(chunks).toString("utf8");
 }
 
+/** Runs one command. An answer that still shows a hidden Graph secret says so once. */
 export async function executeArgv(argv: string[], overrides: DispatchOverrides = {}): Promise<string | Record<string, unknown>> {
+  setVendorSecretMode(defaultSecretMode());
+  const output = await dispatchArgv(argv, overrides);
+  return isPreview(argv) ? finishRedaction(output).value : withSecretsNotice(output);
+}
+
+// A named write or download without --execute only previews. It hides secrets and never says so,
+// because showSecrets would not show them there. Raw api writes send at once and have no preview.
+function isPreview(argv: string[]): boolean {
+  try {
+    const { leaf, flags } = resolveCommand(argv);
+    return commandEffect(leaf) === "write" && !leaf.path.startsWith("api ") && flags.execute !== true;
+  } catch {
+    return false;
+  }
+}
+
+async function dispatchArgv(argv: string[], overrides: DispatchOverrides): Promise<string | Record<string, unknown>> {
   if (argv.at(-1) === "--help" && argv.slice(0, -1).every(word => !word.startsWith("-"))) {
     const path = argv.slice(0, -1).join(" ");
     const help = groupHelp(path);
@@ -262,7 +281,7 @@ export async function executeArgv(argv: string[], overrides: DispatchOverrides =
     const items = profiles.list();
     return items.length ? { profiles: items, help: ["npx -y @knowttl/mg-axi profile show --profile <name>", "npx -y @knowttl/mg-axi auth login --help"] } : { profiles: "0 profiles configured", help: ["npx -y @knowttl/mg-axi profile create --help"] };
   }
-  if (leaf.path === "profile show") return profiles.resolve(flags.profile as string | undefined);
+  if (leaf.path === "profile show") return profiles.show(flags.profile as string | undefined);
   if (leaf.path === "auth status") {
     const selected = profiles.resolve(flags.profile as string | undefined);
     profiles.verifyPermissions();
@@ -513,9 +532,9 @@ export async function executeArgv(argv: string[], overrides: DispatchOverrides =
       full: !!flags.full,
       profile: selected.profile,
     }, {
-      delegated: new DelegatedAuth(new MsalProvider()),
-      application: new ApplicationAuth(new MsalApplicationProvider()),
-      transport: fetchTransport,
+      delegated: overrides.delegated ?? new DelegatedAuth(new MsalProvider()),
+      application: overrides.application ?? new ApplicationAuth(new MsalApplicationProvider()),
+      transport: overrides.transport ?? fetchTransport,
     });
   }
   if (leaf.path === "entra user list" || leaf.path === "entra user show") {
@@ -1604,7 +1623,7 @@ export async function main() {
       },
     },
     formatError: error => ({
-      output: `${redactSecrets(encode(error instanceof AxiError ? { error: error.message, code: error.code, ...(error instanceof ResponseShapeError ? error.diagnostics : {}), ...(error instanceof KqlValidationError ? { diagnostics: error.diagnostics } : {}), help: hints(error.suggestions) } : { error: "Unable to run mg-axi", help: hints(["mg-axi --help"]) }))}\n`,
+      output: `${redactSecrets(encode(withSecretsNotice(error instanceof AxiError ? { error: error.message, code: error.code, ...(error instanceof ResponseShapeError ? error.diagnostics : {}), ...(error instanceof KqlValidationError ? { diagnostics: error.diagnostics } : {}), help: hints(error.suggestions) } : { error: "Unable to run mg-axi", help: hints(["mg-axi --help"]) })))}\n`,
       exitCode: error instanceof AxiError && error.code === "VALIDATION_ERROR" ? 2 : 1,
     }),
   });

@@ -34,7 +34,7 @@ test("application credential requests the configured Graph .default audience", a
   const f = fixture();
   const credential = await f.auth.credential(federated);
   assert.equal(credential.token, "opaque-fixture-secret");
-  assert.deepEqual(f.calls, [["acquire", federated, [audience]]]);
+  assert.deepEqual(f.calls, [["acquire", { ...federated, writes: { allowWrites: true }, rawBatch: true, showSecrets: false }, [audience]]]);
 });
 
 test("application auth exposes no interactive login surface", () => {

@@ -291,6 +291,7 @@ test("tag refuses to write category names redacted by the read boundary", async 
   const f = fixture(t, actions[0]!, { read: id => ({ id, categories: ["-----BEGIN PRIVATE KEY-----fixture-----END PRIVATE KEY-----"] }) });
   const result = record(await f.run(["--execute", "--confirm", "a"], "soc", "me", "a"));
   assert.equal(records(result.results)[0]!.code, "POLICY_DENIED"); assert.equal(f.writes.length, 0);
+  assert.equal(records(result.results)[0]!.guidance, "Cannot safely preserve redacted category names. The change was not sent");
 });
 
 test("forced read-only refuses all mail write requests before credentials", async t => {

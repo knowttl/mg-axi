@@ -34,7 +34,7 @@ DeviceProcessEvents | project Timestamp, DeviceName, FileName
 
 Permissions: users need User.Read.All; group membership needs GroupMember.Read.All; logs need AuditLog.Read.All; risk needs IdentityRiskyUser.Read.All or IdentityRiskEvent.Read.All respectively; apps need Application.Read.All; delegated consent reads need Directory.Read.All.
 Delegated log/risk access also needs a supported directory role; sign-ins/audits have a conservative P1/P2 prerequisite, risky users require P2, and detection detail varies by licence.
-Hunting requires the opt-in security pack and ThreatHunting.Read.All; existing Entra consent does not grant it.
+Hunting requires the security pack, which a hosted run enables only when enabledPacks lists it, and ThreatHunting.Read.All; existing Entra consent does not grant it.
 See [permissions](graph-coverage.md) and [hunting](security-hunting.md) for prerequisites.
 
 ## One-call forms and output bounds
@@ -66,13 +66,13 @@ Use `mg-axi home --offline` for local configuration without credential or Graph 
 Only the exact read paths above belong in a read allowlist; never allow an entire noun such as `entra user`.
 Hunting is a reviewed read-only POST.
 Account update, revoke-sessions, member add, risk dismiss, policy update and mail mutations change remote state.
-They preview by default but execution requires profile write opt-in, an exact operation allowlist, `--execute` and target `--confirm`.
-Mail attachment save and message export persist sensitive files and require write gates despite reading Graph.
+They preview by default, and execution requires `--execute` and target `--confirm` and is refused by `writes.allowWrites: false` or a `writes.operations` list without the operation.
+Mail attachment save and message export only read Graph but persist sensitive files, so keep them outside a read allowlist.
 Profile create, auth login and setup hooks change local configuration, caches or integrations; keep provisioning outside the read allowlist.
-`api post`, `api put`, `api patch` and `api delete` send writes as freely as `api get` reads, on v1.0 and on beta with a preview-enabled profile.
-They need no write opt-in, `writes.operations` entry, preview, `--execute`, `--confirm` or journal, so never put them in a read allowlist.
-`$batch` still needs `rawBatch: true`, and pack and sensitive-area policy still applies.
-Set `MG_AXI_READ_ONLY=1` to refuse every write, raw or named; unset or `0` leaves raw writes open.
+`api post`, `api put`, `api patch` and `api delete` send writes as freely as `api get` reads, on v1.0 and on beta unless the profile sets `preview: false`.
+They need no `writes.operations` entry, preview, `--execute`, `--confirm` or journal, so never put them in a read allowlist.
+`rawBatch: false` refuses `$batch`, and pack and sensitive-area lists a profile sets still apply.
+Set `MG_AXI_READ_ONLY=1` or `writes.allowWrites: false` to refuse every write, raw or named.
 Named beta writes stay blocked.
 
 See [output channels and response diagnostics](output-and-paging.md#response-diagnostics).

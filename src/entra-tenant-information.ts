@@ -1,6 +1,7 @@
 import { AxiError } from "axi-sdk-js";
 import { resolveSessionOperation, type GraphSession, type SessionOperation } from "./graph-session.js";
 import type { AnyProfile } from "./profiles.js";
+import { cutBeforeMark } from "./redact.js";
 
 // EXT-04e tenant-lookup subfamily: the read mapping behind
 // `mg-axi entra tenant-information show --domain-name <domain>` and
@@ -63,7 +64,7 @@ function scopesFor(flags: TenantInformationFlags, defaults: string[], profile: A
 function truncateValue(value: unknown, full: boolean): { value: unknown; truncated: boolean } {
   const truncate = (text: string) => full || text.length <= TRUNCATE_AT
     ? { value: text, truncated: false }
-    : { value: `${text.slice(0, TRUNCATE_AT)}... (truncated, ${text.length} chars total)`, truncated: true };
+    : { value: `${text.slice(0, cutBeforeMark(text, TRUNCATE_AT))}... (truncated, ${text.length} chars total)`, truncated: true };
   if (typeof value === "string") return truncate(value);
   if (Array.isArray(value) && value.every(entry => typeof entry === "string")) {
     const projected = value.map(truncate);

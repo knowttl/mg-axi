@@ -32,9 +32,11 @@ export async function runMailWrites(args: {
       results.push({ id, status: "not-attempted" });
       continue;
     }
+    let prepared = false;
     try {
-      const prepared = await prepare(id);
-      const result: MutationResult = await coordinator.execute({ ...definition(id), payload: prepared.payload }, prepared.options);
+      const preparation = await prepare(id);
+      prepared = true;
+      const result: MutationResult = await coordinator.execute({ ...definition(id), payload: preparation.payload }, preparation.options);
       const newId = args.includeNewId && result.kind === "success" && result.response && typeof result.response === "object" && !Array.isArray(result.response)
         ? (result.response as Record<string, unknown>).id : undefined;
       const missingId = args.includeNewId && result.kind === "success" && (typeof newId !== "string" || !newId.trim());
@@ -53,7 +55,10 @@ export async function runMailWrites(args: {
       const code = error instanceof AxiError ? error.code : "GRAPH_ERROR";
       // A risk refusal comes before the send, so its own message and
       // suggestions say what to do. Anything else may follow a send or a journal error.
-      if (error instanceof AxiError && RISK_REFUSALS.has(code)) {
+      if (error instanceof AxiError && !prepared) {
+        // Preparation reads and checks only, so a refusal there sent nothing.
+        results.push({ id, status: "failed", code, guidance: `${String(redactGraphValue(error.message))}. The change was not sent` });
+      } else if (error instanceof AxiError && RISK_REFUSALS.has(code)) {
         results.push({ id, status: "failed", code, guidance: String(redactGraphValue(error.message)),
           suggestions: (error.suggestions ?? []).map(line => String(redactGraphValue(line))) });
       } else {

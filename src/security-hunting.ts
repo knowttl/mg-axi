@@ -3,6 +3,7 @@ import { AxiError } from "axi-sdk-js";
 import { assertNoManagementCommand, validateSyntax } from "./kql.js";
 import type { GraphSession } from "./graph-session.js";
 import type { AnyProfile } from "./profiles.js";
+import { cutBeforeMark } from "./redact.js";
 
 export const HUNTING_OPERATION = "v1.0:POST:/security/microsoft.graph.security.runHuntingQuery";
 export const HUNTING_SCOPE = "https://graph.microsoft.com/ThreatHunting.Read.All";
@@ -75,7 +76,7 @@ export async function queryHunting(session: GraphSession, flags: Record<string, 
   const truncate = (value: unknown): unknown => {
     if (typeof value === "string" && flags.full !== true && value.length > 500) {
       truncated = true;
-      return `${value.slice(0, 500)}... (truncated, ${value.length} chars total)`;
+      return `${value.slice(0, cutBeforeMark(value, 500))}... (truncated, ${value.length} chars total)`;
     }
     if (Array.isArray(value)) return value.map(truncate);
     if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, truncate(child)]));

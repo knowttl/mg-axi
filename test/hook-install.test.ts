@@ -62,6 +62,31 @@ test("hook install stops when a target changes between reading and writing", () 
   assert.equal(JSON.parse(readFileSync(targets.codex, "utf8")).edited, true);
 }));
 
+test("hook install reads every target again before the first write and writes nothing when one changed", () => withHome((home) => {
+  const targets = userHookTargets(home);
+  mkdirSync(join(home, ".codex"));
+  writeFileSync(targets.codex, "{}\n");
+  const read = fs.readFileSync;
+  let codexReads = 0;
+  const spy = mock.method(fs, "readFileSync", (...args: Parameters<typeof fs.readFileSync>) => {
+    if (args[0] === targets.codex && ++codexReads === 2) write(targets.codex, "{\"edited\": true}\n");
+    return read(...args);
+  });
+  const write = fs.writeFileSync;
+  syncBuiltinESMExports();
+  let failures: string[];
+  try { failures = installHooksWithoutCodexConfig(targets, options); }
+  finally { spy.mock.restore(); syncBuiltinESMExports(); }
+  const plugin = join(targets.openCodePlugins, "axi-mg-axi-hook.js");
+  assert.deepEqual(failures, [
+    `${targets.codex}: changed while setup was running`,
+    "Written: none",
+    `Not written: ${targets.claude}, ${targets.codex}, ${plugin}`,
+    "Fix the cause, then run setup hooks again",
+  ]);
+  assert.ok(!fs.existsSync(targets.claude) && !fs.existsSync(plugin));
+}));
+
 test("hook install in independent mode still writes the files whose own update succeeded", () => withHome((home) => {
   const targets = userHookTargets(home);
   mkdirSync(join(home, ".claude"));

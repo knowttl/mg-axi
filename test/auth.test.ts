@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { spawnSync } from "node:child_process";
 import { decode } from "@toon-format/toon";
-import { Profiles, profileName, type DelegatedProfile } from "../dist/profiles.js";
+import { Profiles, profileName, validateDelegatedProfile, type DelegatedProfile } from "../dist/profiles.js";
 import { DelegatedAuth, type CredentialProvider } from "../dist/auth.js";
 import { record, text, delegatedProvider } from "./fixtures/typed.ts";
 
@@ -114,7 +114,7 @@ for (const method of ["browser", "device-code"]) test(`${method} accepts a hyphe
   const requested = ["https://graph.microsoft.com/User-LifeCycleInfo.Read.All"];
   const result = await f.auth.login(selected, method, requested);
   assert.equal(result.status, "authenticated");
-  assert.deepEqual(f.calls, [["login", selected, method, requested]]);
+  assert.deepEqual(f.calls, [["login", validateDelegatedProfile(selected), method, requested]]);
 });
 
 test("silent acquisition accepts a hyphenated delegated Graph permission", async () => {
@@ -122,7 +122,7 @@ test("silent acquisition accepts a hyphenated delegated Graph permission", async
   const requested = ["https://graph.microsoft.com/User-LifeCycleInfo.Read.All"];
   const result = await f.auth.credential(profile, requested);
   assert.equal(result.accountId, "synthetic-account");
-  assert.deepEqual(f.calls, [["silent", profile, requested]]);
+  assert.deepEqual(f.calls, [["silent", validateDelegatedProfile(profile), requested]]);
 });
 
 for (const requested of [[], ["https://graph.microsoft.com/.default"], ["https://example.invalid/User.Read"], ["https://example.invalid/User-LifeCycleInfo.Read.All"], ["https://graph.microsoft.com/User-LifeCycleInfo.Read.All", "https://graph.microsoft.com/.default"]]) test(`unsupported delegated scopes ${JSON.stringify(requested)} fail before credentials`, async () => {

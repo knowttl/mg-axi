@@ -204,6 +204,7 @@ test("policy diff redacts secrets while PATCH retains reviewed values", async ()
       { applicationEnforcedRestrictions: { isEnabled: true, token: "***redacted***" } },
     ]);
     assert.equal(records(record(record(result).preview).changes)[0]!.current, "***redacted***");
+    assert.equal(record(result).secretsHidden, undefined, "a preview never carries the notice");
     assert.equal(record(record(result).preview).noop, false);
     assert.equal(f.mutRequests.length, 0);
     await executeArgv(updateArgs([...fields, "--execute", "--confirm", policyId]), f.overrides);
@@ -511,7 +512,7 @@ for (const readIndex of [1, 2] as const) test(`fresh read ${readIndex} refuses a
     const f = fixture({ reads });
     await assert.rejects(
       executeArgv(updateArgs(["--state", "enabled", "--execute", "--confirm", policyId, ...ack(preview)]), f.overrides),
-      { code: "RISK_ACK_MISMATCH", message: /Nothing was sent/ },
+      { code: "RISK_ACK_MISMATCH", message: /The change was not sent/ },
     );
     assert.equal(f.mutRequests.length, 0);
   } finally { teardown(state); }
@@ -708,9 +709,13 @@ for (const extra of [["--execute"], ["--execute", "--confirm", "someone-else"]])
   } finally { teardown(state); }
 });
 
-test("profile without opt-in is refused with zero sends and zero reads", async () => {
+test("a profile with allowWrites false is refused with zero sends and zero reads", async () => {
   const state = setupProfiles();
   try {
+    const path = join(state.dir, "config.json");
+    const config = JSON.parse(readFileSync(path, "utf8"));
+    config.profiles.soc.writes = { allowWrites: false };
+    writeFileSync(path, JSON.stringify(config));
     const f = fixture();
     await assert.rejects(
       executeArgv(updateArgs(["--state", "disabled", "--execute", "--confirm", policyId]), f.overrides),
@@ -847,7 +852,7 @@ for (const [name, other, otherTenantId] of [["tenant", "soc-other-tenant", other
       const preview = await executeArgv(updateArgs(["--state", "enabled"]), fixture({ reads: [policy] }).overrides);
       const f = fixture({ reads: [policy] });
       const args = ["entra", "conditional-access", "policy", "update", "--id", policyId, "--profile", other, "--state", "enabled", "--execute", "--confirm", policyId, ...ack(preview)];
-      await assert.rejects(executeArgv(args, f.overrides), { code: "RISK_ACK_MISMATCH", message: /Nothing was sent/ });
+      await assert.rejects(executeArgv(args, f.overrides), { code: "RISK_ACK_MISMATCH", message: /The change was not sent/ });
       assert.equal(f.mutRequests.length, 0);
     } finally { teardown(state); }
   });
@@ -873,7 +878,7 @@ for (const [name, change] of [
       assert.deepEqual(record(record(changed).preview).lockout, record(record(preview).preview).lockout, "the lockout level and findings alone do not change");
       const f = fixture({ reads });
       await assert.rejects(executeArgv(updateArgs(["--state", "enabled", "--execute", "--confirm", policyId, ...ack(preview)]), f.overrides),
-        { code: "RISK_ACK_MISMATCH", message: /Nothing was sent/ });
+        { code: "RISK_ACK_MISMATCH", message: /The change was not sent/ });
       assert.equal(f.mutRequests.length, 0);
     } finally { teardown(state); }
   });

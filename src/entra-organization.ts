@@ -2,6 +2,7 @@ import { AxiError } from "axi-sdk-js";
 import type { CollectArgs, GraphSession, SessionOperation } from "./graph-session.js";
 import { listTotals } from "./list-totals.js";
 import type { AnyProfile } from "./profiles.js";
+import { cutBeforeMark } from "./redact.js";
 
 // EXT-01 organization subfamily: the read mapping behind
 // `mg-axi entra organization list/show`, the default-branding read behind
@@ -182,7 +183,7 @@ function scopesFor(flags: OrganizationFlags, defaults: string[], profile: AnyPro
 function truncateValue(value: unknown, full: boolean): { value: unknown; truncated: boolean } {
   const truncate = (text: string) => full || text.length <= TRUNCATE_AT
     ? { value: text, truncated: false }
-    : { value: `${text.slice(0, TRUNCATE_AT)}... (truncated, ${text.length} chars total)`, truncated: true };
+    : { value: `${text.slice(0, cutBeforeMark(text, TRUNCATE_AT))}... (truncated, ${text.length} chars total)`, truncated: true };
   if (typeof value === "string") return truncate(value);
   if (Array.isArray(value) && value.every(entry => typeof entry === "string")) {
     const projected = value.map(truncate);

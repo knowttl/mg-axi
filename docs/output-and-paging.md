@@ -36,7 +36,25 @@ Pass raw query parameters with `--query 'key=value&key2=value2'`; keep the path 
 Beta raw reads need a preview profile, and the explicit delegated scopes must be full `https://graph.microsoft.com/` names.
 Raw requests remain subject to pack and sensitive-resource policy: mail routes require the mail pack and mailbox authorization, mail downloads use the guarded coordinator, and file-sensitive routes are blocked unless the profile lists `files` in `sensitiveAreas`.
 Responses come back whole, not projected to a field list; completeness describes the requested collection.
-Secret material, authentication-method phone numbers and data-policy storage locations are redacted, including in full output, previews and audit metadata.
+Secret values Graph returns, authentication-method phone numbers and data-policy storage locations are redacted by default, including in full output, previews and audit metadata.
+Text under a field whose name contains a secret word, such as `password` or `token`, is hidden.
+Text that assigns a value to `sig`, `tempauth` or a token, such as `token=...` or a download URL with `tempauth=`, is hidden unless the value is exactly `***redacted***`, optionally quoted.
+Paging links such as `@odata.nextLink` and `@odata.deltaLink` keep their cursors, including `$skiptoken`, `$deltatoken` and a drive delta `token=`.
+An object under a field whose name ends in a secret word, such as `password`, `clientSecret` or `accessToken`, is hidden.
+In a list under such a name every text and number is hidden, records keep their own field rules, and empty values and `null` stay.
+A number is hidden only under a name that ends in a singular secret word, so `password: 1234` is hidden while `maxTokens: 5` stays visible.
+A flag or `null` is never a secret.
+Numbers and objects under a name that only contains a secret word or describes one, such as `passwordSyncEnabled` or `hasSecrets`, stay visible.
+A describing word right before the secret word keeps any value readable, so `next_token`, `prevToken`, `sync_token` and `has_password` stay visible.
+The answer then carries one `secretsHidden` line, but only when a hidden value is still in the printed answer, not when a field selection or a row limit dropped it, and not when Graph itself returned the text `***redacted***`.
+A profile with `showSecrets: true` shows them in reads and executed writes, while the caller's own input keeps them hidden.
+A write Graph refuses with 401 or 403 in Graph's own error shape names Graph's reason with its secret parts hidden, and a hosted run without `showSecrets` leaves the reason out, as 0.1 did.
+Another 401 or 403 answer, such as a proxy's page, makes no claim that nothing was changed and asks for a read-back.
+A reason is hidden before it is cut, so no part of a secret is left at the edge.
+A write preview always hides them and never carries the line, whatever the setting says, because the setting would not show them there.
+mg-axi's own tokens and client secret stay redacted with the setting on or off, also when URL-encoded with escapes in any letter case or with RFC 3986 escapes, JSON-escaped, with `/` written as `\/`, or written as base64 or base64url.
+A cursor carries the marker, never the hidden value.
+A raw write's own secrets, text under a credential-named field of the body, are hidden where Graph's answer holds one as a whole value and as a whole word in that write's error, never inside other text or in field names, and without the `secretsHidden` line.
 
 ## Response diagnostics
 

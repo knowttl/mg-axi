@@ -3,6 +3,7 @@ import { MAIL_FOLDER_SCOPE, validateMailbox } from "./mail-authorization.js";
 import { resolveSessionOperation, type GraphSession } from "./graph-session.js";
 import { listTotals } from "./list-totals.js";
 import type { AnyProfile } from "./profiles.js";
+import { cutBeforeMark } from "./redact.js";
 
 export const MAIL_FOLDER_ALTERNATES: Readonly<Record<string, string>> = {
   "GET:/users/{user-id}/mailFolders": "GET:/me/mailFolders",
@@ -34,7 +35,7 @@ export async function readMailFolders(session: GraphSession, flags: Record<strin
       }
       if (typeof value === "string" && flags.full !== true && value.length > 500) {
         truncated = true;
-        return [field, `${value.slice(0, 500)}... (truncated, ${value.length} chars total)`];
+        return [field, `${value.slice(0, cutBeforeMark(value, 500))}... (truncated, ${value.length} chars total)`];
       }
       return [field, value];
     }));

@@ -1,4 +1,4 @@
-import { record, records, text as outputText, delegatedProvider, type RawResponseHandler, type OutputRecord } from "./fixtures/typed.ts";
+import { finished, record, records, text as outputText, delegatedProvider, type RawResponseHandler, type OutputRecord } from "./fixtures/typed.ts";
 import type { GraphTransport, TransportRequest, TransportResponse } from "../dist/graph-session.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -96,7 +96,7 @@ test("collect redacts sentinels on every page", async () => {
   const f = fixture((request, count) => count === 1
     ? json(200, { value: [{ id: "a", note: "AccountKey=fixture-secret" }], "@odata.nextLink": next })
     : json(200, { value: [{ password: "fixture-secret" }] }));
-  const result = await f.session.collect({ profile: delegatedProfile, operation: users, scopes });
+  const result = finished(await f.session.collect({ profile: delegatedProfile, operation: users, scopes }));
   assert.deepEqual(result.value, [{ id: "a", note: "***redacted***" }, { password: "***redacted***" }]);
   assert.equal(result.complete, true);
 });

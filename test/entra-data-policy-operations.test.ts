@@ -1,4 +1,4 @@
-import { record, records, text, strings, authFakes, delegatedProvider, type CredentialStub, type CredentialArgs, type TransportFixture, type ResponseHandler, type RawResponseHandler } from "./fixtures/typed.ts";
+import { finished, record, records, text, strings, authFakes, delegatedProvider, type CredentialStub, type CredentialArgs, type TransportFixture, type ResponseHandler, type RawResponseHandler } from "./fixtures/typed.ts";
 import type { GraphTransport, TransportRequest, TransportResponse } from "../dist/graph-session.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -191,6 +191,19 @@ for (const [mode, profile] of [["delegated", "soc"], ["application", "batch"]] a
       const result = record(await executeArgv(["entra", "data-policy-operation", "show", "--id", "plain-1", "--profile", profile], overrides));
       assert.equal(record(result.dataPolicyOperation).storageLocation, "***redacted***");
       assert.ok(!JSON.stringify(result).includes("contoso.blob.core.windows.net"));
+    } finally {
+      teardownProfiles(state);
+    }
+  });
+
+  test(`${mode} keeps an empty storage location empty`, async () => {
+    const state = setupProfiles();
+    try {
+      const empty = transport(() => json(200, { ...op1, id: "empty-1", storageLocation: "" }));
+      const { overrides } = overridesFor(mode, empty);
+      const result = record(await executeArgv(["entra", "data-policy-operation", "show", "--id", "empty-1", "--profile", profile], overrides));
+      assert.equal(record(result.dataPolicyOperation).storageLocation, "");
+      assert.equal(result.secretsHidden, undefined);
     } finally {
       teardownProfiles(state);
     }
@@ -448,11 +461,11 @@ function rawBody(request: TransportRequest): TransportResponse {
 
 test("raw api serves reviewed operation list and show with redacted blob URLs", async () => {
   const f = rawFixture(rawBody);
-  const list = await runApiGet({ path: "/dataPolicyOperations", apiVersion: "v1.0", profile: delegatedRawProfile, scopes: rawScopes }, f.deps);
+  const list = finished(await runApiGet({ path: "/dataPolicyOperations", apiVersion: "v1.0", profile: delegatedRawProfile, scopes: rawScopes }, f.deps));
   assert.equal(list.returned, 3);
   assert.equal(list.complete, true);
   assert.ok(!JSON.stringify(list.value).includes("contoso.blob.core.windows.net"));
-  const show = await runApiGet({ path: `/dataPolicyOperations/${op1.id}`, apiVersion: "v1.0", profile: delegatedRawProfile, scopes: rawScopes }, f.deps);
+  const show = finished(await runApiGet({ path: `/dataPolicyOperations/${op1.id}`, apiVersion: "v1.0", profile: delegatedRawProfile, scopes: rawScopes }, f.deps));
   assert.equal(show.id, op1.id);
   assert.equal(show.storageLocation, "***redacted***");
   assert.ok(!JSON.stringify(show).includes("fixture-signature"));
@@ -472,14 +485,14 @@ test("raw api redacts storage locations without a sig sentinel in list, show and
     return { status: 404, headers: {}, body: JSON.stringify({ error: { code: "Unknown", message: "unexpected route" } }) };
   };
   const f = rawFixture(plainBody);
-  const list = await runApiGet({ path: "/dataPolicyOperations", apiVersion: "v1.0", profile: delegatedRawProfile, scopes: rawScopes }, f.deps);
+  const list = finished(await runApiGet({ path: "/dataPolicyOperations", apiVersion: "v1.0", profile: delegatedRawProfile, scopes: rawScopes }, f.deps));
   assert.equal(record(records(list.value)[0]).storageLocation, "***redacted***");
   assert.ok(!JSON.stringify(list).includes("contoso.blob.core.windows.net"));
-  const show = await runApiGet({ path: `/dataPolicyOperations/${plainOp.id}`, apiVersion: "v1.0", profile: delegatedRawProfile, scopes: rawScopes }, rawFixture(plainBody).deps);
+  const show = finished(await runApiGet({ path: `/dataPolicyOperations/${plainOp.id}`, apiVersion: "v1.0", profile: delegatedRawProfile, scopes: rawScopes }, rawFixture(plainBody).deps));
   assert.equal(show.storageLocation, "***redacted***");
   assert.ok(!JSON.stringify(show).includes("contoso.blob.core.windows.net"));
   const g = rawFixture(plainBody);
-  const partial = await runApiGet({ path: "/dataPolicyOperations", apiVersion: "v1.0", profile: delegatedRawProfile, scopes: rawScopes, limit: 1 }, g.deps);
+  const partial = finished(await runApiGet({ path: "/dataPolicyOperations", apiVersion: "v1.0", profile: delegatedRawProfile, scopes: rawScopes, limit: 1 }, g.deps));
   assert.equal(partial.complete, false);
   assert.equal(record(records(partial.value)[0]).storageLocation, "***redacted***");
   assert.ok(!JSON.stringify(partial).includes("contoso.blob.core.windows.net"));

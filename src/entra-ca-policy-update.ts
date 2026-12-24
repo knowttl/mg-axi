@@ -1,6 +1,7 @@
 import { AxiError } from "axi-sdk-js";
 import type { GraphSession, SessionOperation } from "./graph-session.js";
-import { encodeGraphPathSegment, redactGraphValue, REDACTED } from "./graph-session.js";
+import { encodeGraphPathSegment, hideGraphValue } from "./graph-session.js";
+import { alreadyHidden } from "./redact.js";
 import type { MutationCoordinator } from "./mutations.js";
 import type { AnyProfile } from "./profiles.js";
 import { ACKNOWLEDGE_RISK_FLAG, riskAcknowledgement, type RiskFacts } from "./risk-acknowledgement.js";
@@ -67,7 +68,7 @@ function canonicalize(value: unknown): unknown {
 }
 
 function containsRedactedValue(value: unknown): boolean {
-  return value === REDACTED || (value !== null && typeof value === "object"
+  return (typeof value === "string" && alreadyHidden(value)) || (value !== null && typeof value === "object"
     && Object.values(value).some(containsRedactedValue));
 }
 
@@ -364,8 +365,8 @@ export async function updateCaPolicy(args: {
   const current = await readPolicy(session, profile, readOperation, policyId);
   const changes = (Object.keys(payload) as CaPolicyWritableField[]).map(field => ({
     field,
-    current: redactGraphValue(Object.hasOwn(current, field) ? current[field] : null),
-    proposed: redactGraphValue(payload[field]),
+    current: hideGraphValue(Object.hasOwn(current, field) ? current[field] : null),
+    proposed: hideGraphValue(payload[field]),
   }));
   // A missing property reads as absent, never as null: only an explicitly
   // stored equal value counts as already-desired.

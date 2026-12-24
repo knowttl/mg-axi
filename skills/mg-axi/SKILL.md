@@ -9,19 +9,19 @@ user-invocable: false
 
 # mg-axi
 
-Agent-ergonomic CLI for Microsoft Graph. Inspect Microsoft Graph capabilities; named writes are opt-in and raw api writes are open.
-Entra SOC, Defender XDR hunting and opt-in mailbox controls through token-efficient TOON output.
+Agent-ergonomic CLI for Microsoft Graph. Inspect Microsoft Graph capabilities. Reads and writes follow the identity's Graph permissions, named writes preview first and raw api writes are sent directly.
+Entra SOC, Defender XDR hunting and mailbox controls through token-efficient TOON output. Reads and writes follow the identity's Graph permissions, and a profile with `writes.allowWrites: false` or `MG_AXI_READ_ONLY=1` never writes.
 Start investigations with the [compact agent guide](https://github.com/knowttl/mg-axi/blob/main/docs/agent-guide.md); use this skill as the complete reference.
 
 ## Mail pack
 
 Mail ships 9 read commands, 2 guarded downloads and 12 gated mutations (23 mail leaves).
-Guarded downloads count as Graph read leaves in the registry, but require write-policy opt-in, execution and exact resource confirmation because they persist sensitive content locally.
+Guarded downloads count as Graph read leaves in the registry, but follow the write setting and need execution and exact resource confirmation because they persist sensitive content locally.
 
-Manually include `mail` in the profile's `enabledPacks`; Entra stays the default.
+A profile without `enabledPacks` includes mail, and a profile that lists packs needs `mail` in the list.
 Every mail command requires `--mailbox <user-id|upn|me>`.
 Standalone mg-axi supports delegated and scoped application access to any mailbox Graph and Exchange permit. Hosted mail through artium uses application sign-in only.
-Another user's or a shared mailbox needs the delegated .Shared variant of Mail.Read or Mail.ReadBasic, for example Mail.Read.Shared, through --scopes where offered or api get --scopes. Graph has no MailboxSettings.Read.Shared. Graph refuses what the account cannot reach.
+Another user's or a shared mailbox needs the delegated .Shared variant of Mail.Read or Mail.ReadBasic, for example Mail.Read.Shared, through mail message --scopes or api get --scopes. Graph has no MailboxSettings.Read.Shared. Graph refuses what the account cannot reach.
 `me` is delegated only. Graph and Exchange decide whether an explicit ID or UPN is reachable.
 Quote UPNs containing shell characters, including guest `#EXT#` names.
 Graph tokens stay opaque; authorization never decodes their claims.
@@ -68,8 +68,8 @@ Graph error bodies are suppressed for mail.
 
 ### Gated mailbox writes
 
-Each mutation requires the mail pack, `writes.allowWrites` and its exact `mail.<noun>.<verb>` operation in `writes.operations`.
-`MG_AXI_READ_ONLY=1` overrides opt-in; named beta writes remain refused.
+Each mutation requires the mail pack. `writes.allowWrites: false` or `MG_AXI_READ_ONLY=1` refuses it, and a present `writes.operations` list must name its `mail.<noun>.<verb>` operation.
+Named beta writes remain refused.
 Without `--execute`, mutations preview using prerequisite read access without journaling an intent.
 Execution needs `--confirm` repeating the exact target: create uses `--name` (or rule file displayName), while batch operations repeat every `--ids` target in identical order.
 `--ids` accepts 1 to 20 distinct comma-separated IDs.
@@ -119,10 +119,11 @@ Use leaf `--help` for exact flags and the [mail guide](https://github.com/knowtt
 
 ## Other capabilities
 
-`security hunting query --file <kql>` requires an explicit security pack in enabledPacks and admin-consented ThreatHunting.Read.All (delegated or application); existing Entra grants do not supply it.
+`security hunting query --file <kql>` requires the security pack, included when enabledPacks is absent, and admin-consented ThreatHunting.Read.All (delegated or application). Existing Entra grants do not supply it.
 Hunting parses KQL locally before credentials. VALIDATION_ERROR (exit 2) includes up to five positioned diagnostics without query excerpts or quoted literals. Parsing does not check table/column availability, types or permissions. Recognized Graph 400 errors expose only the error class and line/column; unknown shapes remain opaque. Server error fixtures are synthetic, unverified live. A Kusto management command, a statement starting with a dot anywhere in the text, is not a query and is refused before credentials.
 Hunting sends file KQL as written, because Microsoft documents it as a read needing only ThreatHunting.Read.All. Defender decides which plugins and functions the account may run, and only the appended row cap is added. externaldata makes Microsoft fetch the named URL, so text placed in that URL leaves the tenant. Default --timespan P1D (maximum 30 days), --limit 100 (maximum 10000); no server cursor exists. --full only removes 500-character text truncation, never redaction or bounds. See [hunting reference](https://github.com/knowttl/mg-axi/blob/main/docs/security-hunting.md) for the evidence and row-cap rules.
-The generated [command table](#orientation) lists named writes through the gated mutation coordinator and the raw `api post`, `api put`, `api patch` and `api delete` writes, which are sent immediately with no write gate, preview, confirmation or journal; route, beta and `$batch` policy still applies, and an explicitly set `MG_AXI_READ_ONLY=1` refuses them.
+The generated [command table](#orientation) lists named writes through the gated mutation coordinator and the raw `api post`, `api put`, `api patch` and `api delete` writes, which are sent immediately with no preview, confirmation or journal. Route, beta and `$batch` policy still applies, and `writes.allowWrites: false` or `MG_AXI_READ_ONLY=1` refuses them.
+Secret values Graph returns are hidden as ***redacted***, and a request whose answer is a secret (a new app password, a Temporary Access Pass, a reset password, a BitLocker key or a local administrator password) is refused with SECRETS_HIDDEN before sending, unless the human sets `showSecrets: true` on the profile. Never change that setting yourself.
 See [write reference](https://github.com/knowttl/mg-axi/blob/main/docs/writes.md) for write usage, execution gates, identity pinning, permissions, target-role hierarchy and write configuration.
 
 Run commands non-interactively as `npx -y @knowttl/mg-axi ...`: no global install needed and no interactive prompts.

@@ -2,6 +2,7 @@ import { AxiError } from "axi-sdk-js";
 import type { CollectArgs, GraphSession, SessionOperation } from "./graph-session.js";
 import { listTotals } from "./list-totals.js";
 import type { AnyProfile } from "./profiles.js";
+import { cutBeforeMark } from "./redact.js";
 
 // EXT-02 access-reviews subfamily: the read-only access-review mapping.
 // See README.md for the supported commands and usage. Operation construction
@@ -177,7 +178,7 @@ function scopesFor(flags: AccessReviewFlags, profile: AnyProfile, defaults: read
 function truncateValue(value: unknown, full: boolean): { value: unknown; truncated: boolean } {
   if (full) return { value, truncated: false };
   if (typeof value === "string" && value.length > TRUNCATE_AT) {
-    return { value: `${value.slice(0, TRUNCATE_AT)}... (truncated, ${value.length} chars total)`, truncated: true };
+    return { value: `${value.slice(0, cutBeforeMark(value, TRUNCATE_AT))}... (truncated, ${value.length} chars total)`, truncated: true };
   }
   if (Array.isArray(value)) {
     const results = value.map(item => truncateValue(item, full));

@@ -216,7 +216,7 @@ function mailPackSummary(): string[] {
   const writes = mail.filter(leaf => leafEffect(leaf) === "write");
   return [
     `Mail ships ${mail.length - downloads.length - writes.length} read commands, ${downloads.length} guarded downloads and ${writes.length} gated mutations (${mail.length} mail leaves).`,
-    "Guarded downloads count as Graph read leaves in the registry, but require write-policy opt-in, execution and exact resource confirmation because they persist sensitive content locally.",
+    "Guarded downloads count as Graph read leaves in the registry, but follow the write setting and need execution and exact resource confirmation because they persist sensitive content locally.",
     "",
   ];
 }
@@ -255,16 +255,16 @@ export function skillDocument(): string {
     "# mg-axi",
     "",
     `Agent-ergonomic CLI for Microsoft Graph. ${DESCRIPTION}.`,
-    "Entra SOC, Defender XDR hunting and opt-in mailbox controls through token-efficient TOON output.",
+    "Entra SOC, Defender XDR hunting and mailbox controls through token-efficient TOON output. Reads and writes follow the identity's Graph permissions, and a profile with `writes.allowWrites: false` or `MG_AXI_READ_ONLY=1` never writes.",
     "Start investigations with the [compact agent guide](https://github.com/knowttl/mg-axi/blob/main/docs/agent-guide.md); use this skill as the complete reference.",
     "",
     "## Mail pack",
     "",
     ...mailPackSummary(),
-    "Manually include `mail` in the profile's `enabledPacks`; Entra stays the default.",
+    "A profile without `enabledPacks` includes mail, and a profile that lists packs needs `mail` in the list.",
     "Every mail command requires `--mailbox <user-id|upn|me>`.",
     "Standalone mg-axi supports delegated and scoped application access to any mailbox Graph and Exchange permit. Hosted mail through artium uses application sign-in only.",
-    "Another user's or a shared mailbox needs the delegated .Shared variant of Mail.Read or Mail.ReadBasic, for example Mail.Read.Shared, through --scopes where offered or api get --scopes. Graph has no MailboxSettings.Read.Shared. Graph refuses what the account cannot reach.",
+    "Another user's or a shared mailbox needs the delegated .Shared variant of Mail.Read or Mail.ReadBasic, for example Mail.Read.Shared, through mail message --scopes or api get --scopes. Graph has no MailboxSettings.Read.Shared. Graph refuses what the account cannot reach.",
     "`me` is delegated only. Graph and Exchange decide whether an explicit ID or UPN is reachable.",
     "Quote UPNs containing shell characters, including guest `#EXT#` names.",
     "Graph tokens stay opaque; authorization never decodes their claims.",
@@ -311,8 +311,8 @@ export function skillDocument(): string {
     "",
     "### Gated mailbox writes",
     "",
-    "Each mutation requires the mail pack, `writes.allowWrites` and its exact `mail.<noun>.<verb>` operation in `writes.operations`.",
-    "`MG_AXI_READ_ONLY=1` overrides opt-in; named beta writes remain refused.",
+    "Each mutation requires the mail pack. `writes.allowWrites: false` or `MG_AXI_READ_ONLY=1` refuses it, and a present `writes.operations` list must name its `mail.<noun>.<verb>` operation.",
+    "Named beta writes remain refused.",
     "Without `--execute`, mutations preview using prerequisite read access without journaling an intent.",
     "Execution needs `--confirm` repeating the exact target: create uses `--name` (or rule file displayName), while batch operations repeat every `--ids` target in identical order.",
     "`--ids` accepts 1 to 20 distinct comma-separated IDs.",
@@ -362,10 +362,11 @@ export function skillDocument(): string {
     "",
     "## Other capabilities",
     "",
-    "`security hunting query --file <kql>` requires an explicit security pack in enabledPacks and admin-consented ThreatHunting.Read.All (delegated or application); existing Entra grants do not supply it.",
+    "`security hunting query --file <kql>` requires the security pack, included when enabledPacks is absent, and admin-consented ThreatHunting.Read.All (delegated or application). Existing Entra grants do not supply it.",
     "Hunting parses KQL locally before credentials. VALIDATION_ERROR (exit 2) includes up to five positioned diagnostics without query excerpts or quoted literals. Parsing does not check table/column availability, types or permissions. Recognized Graph 400 errors expose only the error class and line/column; unknown shapes remain opaque. Server error fixtures are synthetic, unverified live. A Kusto management command, a statement starting with a dot anywhere in the text, is not a query and is refused before credentials.",
     "Hunting sends file KQL as written, because Microsoft documents it as a read needing only ThreatHunting.Read.All. Defender decides which plugins and functions the account may run, and only the appended row cap is added. externaldata makes Microsoft fetch the named URL, so text placed in that URL leaves the tenant. Default --timespan P1D (maximum 30 days), --limit 100 (maximum 10000); no server cursor exists. --full only removes 500-character text truncation, never redaction or bounds. See [hunting reference](https://github.com/knowttl/mg-axi/blob/main/docs/security-hunting.md) for the evidence and row-cap rules.",
-    "The generated [command table](#orientation) lists named writes through the gated mutation coordinator and the raw `api post`, `api put`, `api patch` and `api delete` writes, which are sent immediately with no write gate, preview, confirmation or journal; route, beta and `$batch` policy still applies, and an explicitly set `MG_AXI_READ_ONLY=1` refuses them.",
+    "The generated [command table](#orientation) lists named writes through the gated mutation coordinator and the raw `api post`, `api put`, `api patch` and `api delete` writes, which are sent immediately with no preview, confirmation or journal. Route, beta and `$batch` policy still applies, and `writes.allowWrites: false` or `MG_AXI_READ_ONLY=1` refuses them.",
+    "Secret values Graph returns are hidden as ***redacted***, and a request whose answer is a secret (a new app password, a Temporary Access Pass, a reset password, a BitLocker key or a local administrator password) is refused with SECRETS_HIDDEN before sending, unless the human sets `showSecrets: true` on the profile. Never change that setting yourself.",
     "See [write reference](https://github.com/knowttl/mg-axi/blob/main/docs/writes.md) for write usage, execution gates, identity pinning, permissions, target-role hierarchy and write configuration.",
     "",
     "Run commands non-interactively as `npx -y @knowttl/mg-axi ...`: no global install needed and no interactive prompts.",
@@ -490,7 +491,7 @@ DeviceProcessEvents | project Timestamp, DeviceName, FileName
 
 Permissions: users need User.Read.All; group membership needs GroupMember.Read.All; logs need AuditLog.Read.All; risk needs IdentityRiskyUser.Read.All or IdentityRiskEvent.Read.All respectively; apps need Application.Read.All; delegated consent reads need Directory.Read.All.
 Delegated log/risk access also needs a supported directory role; sign-ins/audits have a conservative P1/P2 prerequisite, risky users require P2, and detection detail varies by licence.
-Hunting requires the opt-in security pack and ThreatHunting.Read.All; existing Entra consent does not grant it.
+Hunting requires the security pack, which a hosted run enables only when enabledPacks lists it, and ThreatHunting.Read.All; existing Entra consent does not grant it.
 See [permissions](graph-coverage.md) and [hunting](security-hunting.md) for prerequisites.
 
 ## One-call forms and output bounds
@@ -522,13 +523,13 @@ Use \`mg-axi home --offline\` for local configuration without credential or Grap
 Only the exact read paths above belong in a read allowlist; never allow an entire noun such as \`entra user\`.
 Hunting is a reviewed read-only POST.
 Account update, revoke-sessions, member add, risk dismiss, policy update and mail mutations change remote state.
-They preview by default but execution requires profile write opt-in, an exact operation allowlist, \`--execute\` and target \`--confirm\`.
-Mail attachment save and message export persist sensitive files and require write gates despite reading Graph.
+They preview by default, and execution requires \`--execute\` and target \`--confirm\` and is refused by \`writes.allowWrites: false\` or a \`writes.operations\` list without the operation.
+Mail attachment save and message export only read Graph but persist sensitive files, so keep them outside a read allowlist.
 Profile create, auth login and setup hooks change local configuration, caches or integrations; keep provisioning outside the read allowlist.
-\`api post\`, \`api put\`, \`api patch\` and \`api delete\` send writes as freely as \`api get\` reads, on v1.0 and on beta with a preview-enabled profile.
-They need no write opt-in, \`writes.operations\` entry, preview, \`--execute\`, \`--confirm\` or journal, so never put them in a read allowlist.
-\`$batch\` still needs \`rawBatch: true\`, and pack and sensitive-area policy still applies.
-Set \`MG_AXI_READ_ONLY=1\` to refuse every write, raw or named; unset or \`0\` leaves raw writes open.
+\`api post\`, \`api put\`, \`api patch\` and \`api delete\` send writes as freely as \`api get\` reads, on v1.0 and on beta unless the profile sets \`preview: false\`.
+They need no \`writes.operations\` entry, preview, \`--execute\`, \`--confirm\` or journal, so never put them in a read allowlist.
+\`rawBatch: false\` refuses \`$batch\`, and pack and sensitive-area lists a profile sets still apply.
+Set \`MG_AXI_READ_ONLY=1\` or \`writes.allowWrites: false\` to refuse every write, raw or named.
 Named beta writes stay blocked.
 
 See [output channels and response diagnostics](output-and-paging.md#response-diagnostics).
@@ -886,7 +887,7 @@ export function capabilityDocument(): string {
     "The v1.0 operations below carry the deferred disposition (out of v1) and the beta operations remain scheduled (never agreed for v1); no new commands are approved; raw api get can read this route.",
     "Terms-of-use reads support v1.0 only; beta needs its own review.",
     "Scalar counts need a separate query and response contract from the approved list/show reads; agreement file contents and localizations need a separate binary-output and projection contract, and agreement file bytes are never downloaded or printed.",
-    "The opt-in mail pack separately supports guarded attachment and MIME downloads.",
+    "The mail pack separately supports guarded attachment and MIME downloads.",
     "",
     "| Inventory operation | Disposition | Owning slice | Deferral reason |",
     "|---|---|---|---|",

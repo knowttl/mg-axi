@@ -29,7 +29,7 @@ function fixture(t: TestContext, { enabled = true, delegatedIdentity = { localAc
   profiles.create("soc", tenant, client, "commercial", false);
   profiles.create("batch", tenant, client, "commercial", false, { federated: true });
   const value: { profiles: Record<string, { enabledPacks: string[] }> } = JSON.parse(readFileSync(config, "utf8"));
-  if (enabled) for (const profile of Object.values(value.profiles)) profile.enabledPacks = ["mail"];
+  for (const profile of Object.values(value.profiles)) profile.enabledPacks = enabled ? ["mail"] : ["entra"];
   writeFileSync(config, JSON.stringify(value));
   const requests: TransportRequest[] = [];
   const credentials: { mode: string; args: Parameters<CredentialStub["credential"]> }[] = [];
@@ -119,7 +119,7 @@ for (const action of ["list", "show"]) test(`folder ${action} reuses explicit Ma
   assert.deepEqual(f.credentials[0]!.args[1], ["https://graph.microsoft.com/Mail.Read"]);
 });
 
-test("mail pack stays opt-in and Entra remains the profile default", async t => {
+test("a profile that lists packs without mail is refused before credentials", async t => {
   const f = fixture(t, { enabled: false });
   assert.deepEqual(record(f.profiles.resolve("soc").profile).enabledPacks, ["entra"]);
   await assert.rejects(f.run(), { code: "POLICY_DENIED" });

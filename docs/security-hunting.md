@@ -12,7 +12,7 @@ UrlClickEvents
 
 Before use, an administrator must grant Microsoft Graph **ThreatHunting.Read.All**, with admin consent, for the profile's delegated or application authentication mode.
 Existing Entra permissions do not grant hunting access.
-Add `"security"` to that profile's `enabledPacks` array in the configuration file (for example `["entra", "security"]`); existing profiles default to Entra only.
+A profile without `enabledPacks` includes the security pack, and a profile that lists packs needs `"security"` in that list (for example `["entra", "security"]`).
 For delegated authentication, sign in explicitly with `mg-axi auth login --profile soc --scopes https://graph.microsoft.com/ThreatHunting.Read.All` after consent.
 Application profiles use their configured Graph `.default` audience.
 Defender data availability, licensing and the signed-in user's data access still apply; HTTP 403 alone does not identify the missing prerequisite.

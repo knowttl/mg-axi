@@ -10,7 +10,9 @@ Unknown configuration fields, unsupported versions/clouds and inline credentials
 | --- | --- |
 | `MG_AXI_CONFIG` | Configuration file override; `--config` takes precedence |
 | `MG_AXI_PROFILE` | Profile selection override; `--profile` takes precedence |
-| `MG_AXI_READ_ONLY` | `1` or `true` refuses named and raw api writes; `0`, `false` or unset allows profile policy and leaves raw api writes open; other values fail |
+| `MG_AXI_READ_ONLY` | `1` or `true` refuses named and raw api writes. `0`, `false` or unset leaves writes to the profile and Graph, and other values fail |
+| `MG_AXI_HOSTED` | Set to `1` by Artium on every run it hosts, so absent settings keep the 0.1 defaults. `0`, `false`, empty or unset is a normal run, and other values fail every command except the top-level `--help` |
+| `MG_AXI_SHOW_SECRETS` | For an env profile, `1` or `true` shows secret values Graph returns, like `showSecrets` on a file profile. Empty or unset hides them, and other values fail every command except the top-level `--help`, also one that uses a file profile |
 | `MG_AXI_WRITE_LOG` | Nonblank named-mutation journal path override; defaults to the state directory's `writes.log` |
 
 On Linux and macOS, configuration lives at `$XDG_CONFIG_HOME/mg-axi/config.json` (default `~/.config/mg-axi/config.json`) and state at `$XDG_STATE_HOME/mg-axi/` (default `~/.local/state/mg-axi/`).
@@ -24,7 +26,7 @@ The first profile created becomes the default.
 An env profile requires `MG_AXI_MODE`, `MG_AXI_TENANT_ID`, `MG_AXI_CLIENT_ID` and its credential fields, plus `MG_AXI_AUTH` for application mode.
 For example, client-secret auth requires `MG_AXI_CLIENT_SECRET`; certificate auth requires `MG_AXI_PRIVATE_KEY` and `MG_AXI_THUMBPRINT_SHA256`; federation requires `MG_AXI_TOKEN` containing the assertion.
 Delegated env profiles require `MG_AXI_TOKEN` containing a serialized MSAL cache.
-Optional `MG_AXI_ENABLED_PACKS`, `MG_AXI_SENSITIVE_AREAS` and `MG_AXI_WRITES` use JSON values; `MG_AXI_PREVIEW` and `MG_AXI_ALLOW_DEVICE_CODE` use the same boolean forms as `MG_AXI_READ_ONLY`.
+Optional `MG_AXI_ENABLED_PACKS`, `MG_AXI_SENSITIVE_AREAS` and `MG_AXI_WRITES` use JSON values, and `MG_AXI_PREVIEW`, `MG_AXI_SHOW_SECRETS` and `MG_AXI_ALLOW_DEVICE_CODE` use the same boolean forms as `MG_AXI_READ_ONLY`.
 A partial env profile fails with `CONFIG_INVALID` instead of falling through to a file profile.
 Explicitly selected file profiles ignore the env profile fields and resolve only their own SecretRefs.
 
@@ -33,6 +35,28 @@ mg-axi retains `mode`; application profiles add `auth: "certificate" | "client-s
 Delegated profiles created by the CLI use `token: {"stored": true}` for their MSAL cache.
 Other SecretRefs are `{"env": "VARIABLE_NAME"}` and `{"file": "/absolute/local/path"}`.
 Omitted secret fields default to their `MG_AXI_<FIELD>` environment reference.
+Policy fields are optional restrictions, and `profile create` writes none of them.
+
+| Field | Absent | Present |
+| --- | --- | --- |
+| `writes.allowWrites` | Named and raw writes allowed | `false` refuses every write, `true` allows them |
+| `writes.operations` | Every named write allowed | Only the listed named writes, so `[]` allows none |
+| `enabledPacks` | `entra`, `security` and `mail` | Only the listed packs |
+| `sensitiveAreas` | `files` allowed | Only the listed areas |
+| `preview` | Beta reads and raw beta writes allowed | `false` refuses them |
+| `rawBatch` | Raw `$batch` allowed | `false` refuses it |
+| `showSecrets` | Secret values Graph returns are hidden | `true` shows them |
+
+`rawWrites` is still accepted and has no effect: raw writes are refused only by `"writes": {"allowWrites": false}` and `MG_AXI_READ_ONLY=1`, and a raw `$batch` also by `"rawBatch": false`.
+In a hosted run only `MG_AXI_READ_ONLY=1` refuses raw writes, as in 0.1.
+
+Artium sets `MG_AXI_HOSTED=1` on every run it hosts, and that variable is the only hosted marker, so a profile's name never makes it hosted.
+In a hosted run an absent setting keeps the 0.1 defaults: Entra only, no sensitive areas, no beta, no `$batch`, named writes off, and raw writes gated only by `MG_AXI_READ_ONLY`.
+A hosted `writes` setting that names `allowWrites` without an `operations` list fails closed as an invalid profile.
+While `showSecrets` is absent, a hosted run prints exactly what 0.1 printed, without the `secretsHidden` line, and sends the secret-returning requests 0.1 sent with their answers hidden.
+The exceptions are the outcome of a write Graph refuses or fails, which says whether anything was changed or sent, and mg-axi's own credentials, which are always hidden.
+A hosted `"showSecrets": false` hides secret values and refuses secret-returning requests as outside Artium, and `true` shows them.
+
 Old `credentialRef` objects and SHA-1 `thumbprint` fields are rejected; update them to the flattened fields and 64-hex-digit `thumbprintSha256` after moving a legacy file.
 
 ### Delegated credential storage

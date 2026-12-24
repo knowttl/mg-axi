@@ -5,8 +5,9 @@ import { dirname, join } from "node:path";
 import { AxiError } from "axi-sdk-js";
 import { ApplicationAuth } from "./app-auth.js";
 import { DelegatedAuth } from "./auth.js";
-import { encodeGraphPathSegment, GRAPH_HOST, GraphSession, redactGraphValue } from "./graph-session.js";
-import { booleanEnv, movedError, validateApplicationProfile, validateDelegatedProfile, type AnyProfile } from "./profiles.js";
+import { cutBeforeMark, redactRegisteredText, vendorSecretMode } from "./redact.js";
+import { assertSecretAllowed, callerSecrets, hideCallerValues, hideCallerWords, encodeGraphPathSegment, GRAPH_HOST, GraphSession, hideGraphText, hideGraphValue, redactGraphValue, redactJournalValue } from "./graph-session.js";
+import { booleanEnv, isHosted, movedError, validateApplicationProfile, validateDelegatedProfile, type AnyProfile } from "./profiles.js";
 import { statePath } from "./paths.js";
 import { PrivateFiles } from "./private-file.js";
 import { MAIL_MESSAGE_SCOPE } from "./mail-authorization.js";
@@ -104,7 +105,8 @@ export type MutationResult =
 export type WriteScope = Readonly<{
   tenantId: string;
   allowWrites: boolean;
-  operations: readonly string[];
+  /** Restricts named writes when present; absent leaves them to Graph. */
+  operations?: readonly string[];
 }>;
 
 export type MutationCoordinator = {
@@ -236,28 +238,47 @@ function graphFaultDetail(body: string): { code: string; message: string } | nul
   try {
     const parsed = JSON.parse(body) as { error?: { code?: unknown; message?: unknown } };
     const code = typeof parsed?.error?.code === "string" ? parsed.error.code : "";
-    const message = typeof parsed?.error?.message === "string" ? parsed.error.message.slice(0, 300) : "";
+    const message = typeof parsed?.error?.message === "string" ? parsed.error.message : "";
     return code || message ? { code, message } : null;
   } catch {
     return null;
   }
 }
 
-function decodeMutationBody(response: MutationTransportResponse): unknown {
+// A refused write passes on Graph's reason with its secrets hidden. A hosted run without a
+// showSecrets setting prints what 0.1 printed, which held no reason.
+function refusalReason(fault: { code: string; message: string } | null, hideReason: (text: string) => string): { text: string; details: Record<string, string> } {
+  if (fault === null) return { text: "", details: {} };
+  if (vendorSecretMode() === "hosted") return { text: "", details: fault.code ? { graphCode: fault.code } : {} };
+  const message = cutReason(hideReason(fault.message));
+  return { text: `: ${message || fault.code}`, details: { graphCode: fault.code, graphMessage: message } };
+}
+
+// Graph's reason is hidden before the cut, so no part of a secret is left at the edge.
+function cutReason(text: string): string {
+  return text.slice(0, cutBeforeMark(text, 300));
+}
+
+// Only an answer in Graph's own error shape proves Graph refused the write. Another answer, such as a
+// proxy's page, gets the read-back guidance of any other failure.
+function decodeMutationBody(response: MutationTransportResponse, ownSecrets: readonly string[]): unknown {
+  const hideReason = (text: string) => vendorSecretMode() === "hosted" ? redactRegisteredText(text) : hideCallerWords(hideGraphText(text), ownSecrets);
   const fault = graphFaultDetail(response.body);
-  const faultDetails = fault === null ? {} : { graphCode: fault.code, graphMessage: fault.message };
-  if (response.status === 401) {
-    throw mutationFailure(`Graph rejected the mutation credential (401)`, "AUTH_REQUIRED", [
+  const faultDetails = fault === null ? {} : { graphCode: fault.code, graphMessage: cutReason(hideReason(fault.message)) };
+  if (fault !== null && response.status === 401) {
+    const refusal = refusalReason(fault, hideReason);
+    throw mutationFailure(`write refused by ${GRAPH_HOST} (HTTP 401), nothing was changed${refusal.text}`, "AUTH_REQUIRED", [
       "mg-axi login --profile <name> --scopes <comma-separated-Graph-scopes>",
       "For application profiles, ask an administrator to grant application consent for the Graph .default audience",
-    ], { httpStatus: response.status });
+    ], { httpStatus: response.status, ...(vendorSecretMode() === "hosted" ? {} : refusal.details) });
   }
-  if (response.status === 403) {
-    throw mutationFailure(`Graph denied the mutation (403): the grant, role, licence or policy prerequisite is missing and Graph does not say which`,
+  if (fault !== null && response.status === 403) {
+    const refusal = refusalReason(fault, hideReason);
+    throw mutationFailure(`write refused by ${GRAPH_HOST} (HTTP 403), nothing was changed${refusal.text}`,
       "GRAPH_ERROR", [
         "Check the catalogue permission and role guidance for this operation",
         "A 403 never proves which prerequisite is missing; do not retry blindly",
-      ], { httpStatus: response.status, ...(fault?.code ? { graphCode: fault.code } : {}) });
+      ], { httpStatus: response.status, ...refusal.details });
   }
   if (response.status === 404) {
     throw mutationFailure(`Graph reports the mutation target as not found or inaccessible (404); Graph does not distinguish missing from hidden`,
@@ -286,7 +307,8 @@ export function createMutationSender(args: {
   transport: MutationTransport;
   files?: PrivateFiles;
 }): {
-  send(authorization: MutationAuthorization, options?: { body?: string; ifMatch?: string; signal?: AbortSignal; scopes?: string[] }): Promise<MutationResponse>;
+  /** callerSecrets are hidden in Graph's error reason before it is cut. */
+  send(authorization: MutationAuthorization, options?: { body?: string; ifMatch?: string; signal?: AbortSignal; scopes?: string[]; callerSecrets?: readonly string[] }): Promise<MutationResponse>;
 } {
   const { delegated, application, transport, files = new PrivateFiles() } = args;
   const bound = args.profile.mode === "application" ? validateApplicationProfile(args.profile, files) : validateDelegatedProfile(args.profile, files);
@@ -311,7 +333,7 @@ export function createMutationSender(args: {
 
   async function send(
     authorization: MutationAuthorization,
-    options?: { body?: string; ifMatch?: string; signal?: AbortSignal; scopes?: string[] },
+    options?: { body?: string; ifMatch?: string; signal?: AbortSignal; scopes?: string[]; callerSecrets?: readonly string[] },
   ): Promise<MutationResponse> {
     let handedOff = false;
     try {
@@ -366,7 +388,7 @@ export function createMutationSender(args: {
         ...(options?.signal ? { signal: options.signal } : {}),
       });
       options?.signal?.throwIfAborted();
-      return { status: response.status, body: decodeMutationBody(response) };
+      return { status: response.status, body: decodeMutationBody(response, options?.callerSecrets ?? []) };
     } catch (error) {
       if (!handedOff && error instanceof Error) mutationsNotSent.add(error);
       throw error;
@@ -420,6 +442,17 @@ function removeBatchContinuations(value: unknown): unknown {
     key.toLowerCase().endsWith("@odata.nextlink") ? "More results available; continuation omitted" : removeBatchContinuations(child)]));
 }
 
+// A hosted run keeps the 0.1 hints.
+function writesDisabled(action: string, hosted = false): AxiError {
+  return new AxiError(`blocked: writes are disabled for this profile (${action})`, "WRITES_DISABLED", hosted ? [
+    "Writes are disabled for this profile",
+    "Enable named writes explicitly in the profile configuration; see README.md for the write gates",
+  ] : [
+    readOnlyForced() ? "MG_AXI_READ_ONLY=1 overrides profile write enablement" : "The profile sets writes.allowWrites to false, or is hosted without write enablement",
+    "A human can find the write settings in README.md",
+  ]);
+}
+
 function isRawBatch(path: string): boolean {
   const parts = path.split("/");
   return parts.length === 3 && decodeURIComponent(parts[2]!).toLowerCase() === "$batch";
@@ -459,7 +492,10 @@ export async function sendRawMutation(args: {
   const prefix = `/${request.version}/`;
   if (!request.path.startsWith(prefix)) throw new AxiError("Invalid raw mutation path", "VALIDATION_ERROR");
   const session = new GraphSession({ delegated, application, transport: async () => { throw new Error("Unexpected read"); } }, files);
+  // A hosted profile keeps the 0.1 rule, where only MG_AXI_READ_ONLY gates raw writes.
+  if (!isHosted(validated) && !validated.writes.allowWrites) throw writesDisabled(`${request.method} ${request.path}`);
   session.authorizeRawWrite(validated, request.version, request.path.slice(prefix.length - 1), scopes);
+  assertSecretAllowed(validated, request.method, request.path.slice(prefix.length - 1));
   if (request.version !== "v1.0" && !(request.version === "beta" && validated.preview)) {
     throw new AxiError(`Unsupported mutation version ${request.version}`, "VALIDATION_ERROR", [
       "Raw writes use v1.0, or beta with a preview-enabled profile",
@@ -473,6 +509,7 @@ export async function sendRawMutation(args: {
     session.authorizeBatch(validated, request.version, body === undefined ? undefined : JSON.parse(body), scopes);
   }
   const sender = createMutationSender({ profile: validated, delegated, application, transport, files });
+  const ownSecrets = callerSecrets(request.payload);
   const authorization = Object.freeze({ nonce: randomUUID(), method: request.method, url, raw: true });
   authorizations.set(authorization, sender);
   let sent: MutationResponse;
@@ -480,6 +517,7 @@ export async function sendRawMutation(args: {
     sent = await sender.send(authorization, {
       ...(body !== undefined ? { body } : {}),
       ...(scopes !== undefined ? { scopes } : {}),
+      callerSecrets: ownSecrets,
     });
   } catch (error) {
     if (mutationNotSent(error)) throw error;
@@ -492,7 +530,7 @@ export async function sendRawMutation(args: {
     if (mutationAccepted(error)) return { kind: "success", status: httpStatus, response: {}, responseUnreadable: { code: "RESPONSE_INVALID", httpStatus } };
     throw error;
   }
-  return { kind: "success", status: sent.status, response: batch ? removeBatchContinuations(sent.body) : sent.body };
+  return { kind: "success", status: sent.status, response: hideCallerValues(batch ? removeBatchContinuations(sent.body) : sent.body, ownSecrets) };
 }
 
 export function createMutationCoordinator(args: {
@@ -511,24 +549,16 @@ export function createMutationCoordinator(args: {
   const validated = profile.mode === "application" ? validateApplicationProfile(profile, files) : validateDelegatedProfile(profile, files);
   const scope: WriteScope = Object.freeze({
     tenantId: validated.tenantId,
-    allowWrites: validated.writes?.allowWrites === true,
-    operations: Object.freeze([...(validated.writes?.operations ?? [])]),
+    allowWrites: validated.writes.allowWrites,
+    ...(validated.writes.operations === undefined ? {} : { operations: Object.freeze([...validated.writes.operations]) }),
   });
   const sender = createMutationSender({ profile: validated, delegated, application, transport, files });
 
+  // A download only reads Graph, so outside Artium it follows reading and skips gates 1 and 2.
   function enforceWriteGates(definition: MutationDefinition | DownloadDefinition): void {
     // Gate 1: forced read-only overrides every profile.
-    // Gate 2: the profile must opt in through hand-edited configuration.
-    if (readOnlyForced() || !scope.allowWrites) {
-      throw new AxiError(
-        `blocked: writes are disabled for this profile (${definition.method} ${definition.operation})`,
-        "WRITES_DISABLED",
-        [
-          "Writes are disabled for this profile",
-          "Enable named writes explicitly in the profile configuration; see README.md for the write gates",
-        ],
-      );
-    }
+    // Gate 2: `writes.allowWrites: false` refuses every write.
+    if (readOnlyForced() || !scope.allowWrites) throw writesDisabled(`${definition.method} ${definition.operation}`, isHosted(validated));
     // Classification precedes scope gating, mirroring az-axi: a malformed
     // definition fails as VALIDATION_ERROR before membership is considered.
     if (!definition.operation.trim()) {
@@ -547,7 +577,7 @@ export function createMutationCoordinator(args: {
       ]);
     }
     // Gate 3: the operation must fall inside the profile's own configured scope.
-    if (!scope.operations.includes(definition.operation)) {
+    if (scope.operations !== undefined && !scope.operations.includes(definition.operation)) {
       throw new AxiError(
         `blocked: operation '${definition.operation}' is outside the write scope of this profile (${definition.method} request)`,
         "OPERATION_NOT_WRITABLE",
@@ -591,7 +621,8 @@ export function createMutationCoordinator(args: {
   function preview(definition: MutationDefinition | DownloadDefinition, current?: unknown, isNoop?: (current: unknown) => boolean): MutationPreview {
     enforceWriteGates(definition);
     const url = boundMutationUrl(definition);
-    const payload = redactGraphValue(definition.payload);
+    // A preview hides secret values whatever showSecrets says: the payload is the caller's own input.
+    const payload = hideGraphValue(definition.payload);
     return Object.freeze({
       operation: definition.operation,
       method: definition.method,
@@ -599,14 +630,14 @@ export function createMutationCoordinator(args: {
       effect: definition.effect,
       target: definition.target,
       noop: current === undefined || isNoop === undefined ? false : isNoop(current),
-      currentState: current === undefined ? null : serialize(redactGraphValue(current))!,
+      currentState: current === undefined ? null : serialize(hideGraphValue(current))!,
       proposedChange: definition.payload === undefined ? null : serialize(payload)!,
     });
   }
 
   // Metadata only: never payloads, headers, secrets or bodies.
   function recordAudit(record: Omit<AuditRecord, "time">): void {
-    const safe = redactGraphValue({ ...record, time: new Date(clock()).toISOString() }) as AuditRecord;
+    const safe = redactJournalValue({ ...record, time: new Date(clock()).toISOString() }) as AuditRecord;
     const line = JSON.stringify({ ...safe, intentKey: record.intentKey });
     try {
       const directory = dirname(journalPath);
@@ -766,6 +797,7 @@ export function createMutationCoordinator(args: {
   }
 
   async function download(definition: DownloadDefinition, options: { execute: boolean; confirm?: string; out: string }): Promise<Record<string, unknown>> {
+    // A download needs --execute and an exact confirmation, so it stays a write.
     enforceWriteGates(definition);
     const attachment = definition.operation === "mail.attachment.save";
     if (definition.method !== "GET" || (!attachment && definition.operation !== "mail.message.export")

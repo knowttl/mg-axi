@@ -2,7 +2,7 @@
   "name": "@knowttl/mg-axi",
   "version": "0.1.22",
   "license": "MIT",
-  "description": "Agent-facing Microsoft Graph CLI with opt-in named writes and an open raw API passthrough",
+  "description": "Agent-facing Microsoft Graph CLI with previewed named writes and a raw API passthrough",
   "type": "module",
   "bin": {
     "mg-axi": "dist/bin/mg-axi.js",
@@ -33,7 +33,7 @@
   "scripts": {
     "build": "node tools/generate-runtime-index.ts && tsc -p tsconfig.json",
     "test": "node tools/isolated-home.ts node --test --test-concurrency=4 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./tools/reject-skips.ts --test-reporter-destination=stderr test/*.test.ts && node tools/run-python-tests.ts",
-    "setup": "node tools/isolated-home.ts corepack pnpm install --frozen-lockfile --ignore-scripts --config.confirm-modules-purge=false && node tools/run-python-tests.ts install",
+    "setup": "node tools/isolated-home.ts --network corepack pnpm install --frozen-lockfile --ignore-scripts --config.confirm-modules-purge=false && node tools/run-python-tests.ts install",
     "test:selective": "corepack pnpm run setup && node tools/generate-runtime-index.ts --check && corepack pnpm build && corepack pnpm lint && corepack pnpm run docs:check && corepack pnpm test",
     "lint": "tsc --noEmit -p tsconfig.json && tsc -p tsconfig.test.json",
     "docs:generate": "node tools/generate-runtime-index.ts && node tools/generate-docs.ts",

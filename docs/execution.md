@@ -4,7 +4,7 @@
 
 Named writes use their configured operation allowlist.
 Captain decision (option B): raw reads accept any Graph path on v1.0 and beta through a session entrypoint, and the shipped inventory no longer limits raw reads.
-`MG_AXI_READ_ONLY=1` overrides named write opt-in.
+`MG_AXI_READ_ONLY=1` and `"allowWrites": false` refuse named writes.
 WRITE-00 provides the shared [mutation coordinator](../src/mutations.ts).
 WRITE-01 ships the first named command (`entra group member add`); WRITE-02 adds the named `entra user update` account-state command; WRITE-03 adds the named `entra user revoke-sessions` session-revocation action; WRITE-04 adds the named `entra conditional-access policy update` command; WRITE-05 adds the named `entra risky-user dismiss` single-user action; MAIL-05 adds the gated `mail message tag`, `mail message flag` and `mail message mark` writes; MAIL-06 adds the gated `mail message move`, `mail message copy` and `mail message trash` (soft delete to Deleted Items only) writes; MAIL-07 adds the gated `mail folder create`, `mail folder delete` (empty custom folders only) and `mail category create` writes; MAIL-08 adds the gated `mail rule create`, `mail rule update` and `mail rule delete` (inbox only) writes. Each mail ID runs as its own coordinator call with a fresh read, journal intent and single send, sequentially, stopping at the first failed or unknown outcome with later targets not attempted. MAIL-09 adds the guarded `mail attachment save` and `mail message export` downloads through the coordinator download path: exact resource confirmation, journaled intent and outcome with redacted mailbox and resource IDs, a single fetch with no retries, refused redirects, and exclusive no-follow 0600 output capped at 50 MiB with partial files removed on failure; reference attachments are refused.
 All seventeen mutation commands use the shared production [mutation transport](../src/mutations.ts); the two guarded downloads travel on the separate binary transport through the same coordinator journal. Later families still ship independently with their own contracts.
@@ -33,7 +33,9 @@ No mutation is automatically retried or replayed; an already reserved intent ID 
 ## Raw API writes
 
 `api post`, `api put`, `api patch` and `api delete` send one request immediately through a raw-only send path that bypasses the mutation coordinator.
-Raw writes require no `writes.allowWrites`, `writes.operations` entry, preview, confirmation or journal, and they never prompt.
+Raw writes need no `writes.operations` entry, preview, confirmation or journal, and they never prompt.
+`"allowWrites": false` and `MG_AXI_READ_ONLY=1` refuse them like named writes.
+A raw request whose answer is a secret, such as `addPassword`, a new Temporary Access Pass or `resetPassword`, is refused with `SECRETS_HIDDEN` before sending unless the profile sets `showSecrets: true`.
 The CLI accepts `--execute` and `--confirm` for compatibility and ignores them.
 Profiles still accept `rawWrites` for compatibility, and it no longer enables raw writes.
 The sender enforces forced read-only before credential acquisition and again immediately before handing off to the transport, including in hosted and delegated runs.
@@ -41,8 +43,8 @@ For accepted `MG_AXI_READ_ONLY` values, see [configuration](configuration.md).
 The CLI applies resource, pack and sensitive-area policy through the Graph session.
 Delegated CLI requests require explicit scopes with full `https://graph.microsoft.com/` names.
 Mail routes retain mailbox checks, and destinations must use the commercial Graph host and a valid path.
-Raw beta writes require a preview-enabled profile.
-Raw `$batch` requests require `POST` and a profile with `rawBatch: true`.
+Raw beta writes are refused when the profile sets `preview: false`.
+Raw `$batch` requests require `POST` and are refused when the profile sets `rawBatch: false`, and a batch part whose answer is a secret follows the same `showSecrets` rule.
 Each batch member is checked against resource, pack, preview and sensitive-area policies; mail members also receive mailbox checks, and delegated mail reads receive scope checks.
 Malformed requests and nested batches are refused.
 The raw write output is `kind: success` with the HTTP `status` and `response` after applying the shared Graph redaction rules.

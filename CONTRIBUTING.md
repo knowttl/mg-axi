@@ -4,7 +4,7 @@ Use Node.js 24 or later and the pinned pnpm 10.34.6.
 From the checkout root, install dependencies and run the local checks:
 
 ```sh
-node tools/isolated-home.ts corepack pnpm install --frozen-lockfile --ignore-scripts --config.confirm-modules-purge=false
+node tools/isolated-home.ts --network corepack pnpm install --frozen-lockfile --ignore-scripts --config.confirm-modules-purge=false
 node tools/run-python-tests.ts install
 corepack pnpm build
 corepack pnpm lint

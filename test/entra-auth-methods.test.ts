@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { decode } from "@toon-format/toon";
 import { executeArgv } from "../dist/cli.js";
+import { SECRETS_HIDDEN_NOTICE } from "../dist/redact.js";
 import { Profiles } from "../dist/profiles.js";
 
 const tenant = "11111111-1111-4111-8111-111111111111";
@@ -181,6 +182,7 @@ for (const [mode, profile] of [["delegated", "soc"], ["application", "batch"]] a
         "--user", userId, "--profile", profile, "--select", "id,displayName,phoneNumber,phoneType", "--limit", "2"], overrides));
       assert.equal(records(first.authenticationMethods).length, 2);
       assert.equal(record(records(first.authenticationMethods)[0]).phoneNumber, "***redacted***");
+      assert.equal(first.secretsHidden, SECRETS_HIDDEN_NOTICE);
       assert.equal(record(records(first.authenticationMethods)[0]).phoneType, "mobile");
       assert.deepEqual(first.count, "2 authentication methods shown, more available");
       assert.equal(first.total, null);

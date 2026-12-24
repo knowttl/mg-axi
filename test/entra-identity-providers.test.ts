@@ -1,4 +1,4 @@
-import { record, records, text, strings, authFakes, delegatedProvider, type CredentialStub, type CredentialArgs, type TransportFixture, type ResponseHandler, type RawResponseHandler } from "./fixtures/typed.ts";
+import { finished, record, records, text, strings, authFakes, delegatedProvider, type CredentialStub, type CredentialArgs, type TransportFixture, type ResponseHandler, type RawResponseHandler } from "./fixtures/typed.ts";
 import type { GraphTransport, TransportRequest, TransportResponse } from "../dist/graph-session.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -480,12 +480,12 @@ function rawBody(request: TransportRequest): TransportResponse {
 
 test("raw api serves provider list and show with secrets redacted", async () => {
   const f = rawFixture(rawBody);
-  const list = await runApiGet({ path: "/identity/identityProviders", apiVersion: "v1.0", profile: delegatedRawProfile, scopes: providerScopes[0]! }, f.deps);
+  const list = finished(await runApiGet({ path: "/identity/identityProviders", apiVersion: "v1.0", profile: delegatedRawProfile, scopes: providerScopes[0]! }, f.deps));
   assert.equal(list.returned, 3);
   assert.equal(list.complete, true);
   assert.ok(!JSON.stringify(list.value).includes("must-never-surface"));
   assert.ok(record(records(list.value)[0]).clientId === "google-client-id");
-  const show = await runApiGet({ path: "/identity/identityProviders/Google-OAUTH", apiVersion: "v1.0", profile: delegatedRawProfile, scopes: providerScopes[0]! }, f.deps);
+  const show = finished(await runApiGet({ path: "/identity/identityProviders/Google-OAUTH", apiVersion: "v1.0", profile: delegatedRawProfile, scopes: providerScopes[0]! }, f.deps));
   assert.equal(show.displayName, "Google");
   assert.equal(show.clientSecret, "***redacted***");
 });

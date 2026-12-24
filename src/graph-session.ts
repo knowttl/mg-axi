@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { AxiError } from "axi-sdk-js";
-import { redactSecrets } from "./redact.js";
+import { alreadyHidden, finishRedaction, hiddenMark, hideAgain, redactRegisteredText, SHOW_SECRETS_HINT, vendorSecretMode } from "./redact.js";
 import { ApplicationAuth } from "./app-auth.js";
 import { DelegatedAuth } from "./auth.js";
 import { PrivateFiles } from "./private-file.js";
-import { validateProfile, profileName, type AnyProfile, type SensitiveArea } from "./profiles.js";
+import { isHosted, keepsLegacySecrets, validateProfile, profileName, type AnyProfile, type SensitiveArea } from "./profiles.js";
 import { findOperation } from "./runtime-index.js";
 import { HUNTING_OPERATION, HUNTING_SCOPE, huntingRequest, huntingServerError } from "./security-hunting.js";
 import { checkMailScopes, isMailOperation, isMailRoute } from "./mail-authorization.js";
@@ -173,7 +173,8 @@ export interface ExecuteArgs {
   rawDigest?: RawDigest;
 }
 
-export interface RawDigest { of(body: unknown): unknown; value?: string | undefined }
+export type ReadonlyJson = string | number | boolean | null | readonly ReadonlyJson[] | { readonly [key: string]: ReadonlyJson };
+export interface RawDigest { of(body: ReadonlyJson): unknown; value?: string | undefined }
 
 export interface CollectionBudget {
   maxRequests?: number;
@@ -249,31 +250,205 @@ export function resolveSessionOperation(version: string, method: string, route: 
 
 const SECRET_KEY = /(password|passwd|secret|token|credential|sas|authorization|accountkey)/i;
 const KEY_SUFFIX = /(?:^|[a-z0-9])(key|keys)$/i;
+// Which names hide which values: text under a name that contains a secret word, as in 0.1, an object
+// or list under one that ends in a secret word, and a number or flag under one that ends in a
+// singular secret word. Names that only describe a secret hide no object, number or flag, so
+// passwordSyncEnabled, isAssignableToRole, hasSecrets and maxTokens stay visible.
+const DESCRIBES_SECRET = /^(?:is|has|use|uses|require|requires|allow|enable|disable)|(?:id|ids|type|types|name|names|kind|count|enabled|required|mode|state|status|url|uri|expiration|expires|expireson|date|time|length|format|version|thumbprint)$/;
+const ENDS_IN_SECRET_WORD = /(password|passwd|secret|token|credential|sas|authorization|accountkey)s?$/;
+const ENDS_IN_SINGULAR_SECRET_WORD = /(password|passwd|secret|token|credential|sas|authorization|accountkey)$/;
+const NAME_RULES = {
+  text: (name: string) => SECRET_KEY.test(name) || KEY_SUFFIX.test(name),
+  whole: (name: string) => (ENDS_IN_SECRET_WORD.test(name) || KEY_SUFFIX.test(name)) && !DESCRIBES_SECRET.test(name),
+  scalar: (name: string) => (ENDS_IN_SINGULAR_SECRET_WORD.test(name) || /(?:^|[a-z0-9])key$/.test(name)) && !DESCRIBES_SECRET.test(name),
+  never: () => false,
+} as const;
+type NameRule = keyof typeof NAME_RULES;
+
+// A flag or null is never a secret.
+function nameRuleFor(value: unknown): NameRule {
+  return typeof value === "string" ? "text" : typeof value === "number" ? "scalar" : typeof value === "boolean" || value === null ? "never" : "whole";
+}
+
+// A word right before a secret word that says it is a cursor or a fact about one, as in nextToken, sync_token or has_password.
+const DESCRIBING_WORDS = new Set(["next", "prev", "previous", "sync", "skip", "delta", "continuation", "page", "has", "is", "no", "use", "uses", "require", "requires", "allow", "enable", "disable"]);
+const STARTS_WITH_SECRET_WORD = /^(password|passwd|secret|token|credential|sas|authorization|accountkey)s?/;
+
+// The name as one lower-case word, without the secret words a describing word stands right before.
+function undescribedName(key: string): string {
+  const words = key.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  let name = "";
+  for (let at = 0; at < words.length; at++) {
+    const secretWord = DESCRIBING_WORDS.has(words[at]!) ? STARTS_WITH_SECRET_WORD.exec(words.slice(at + 1).join(""))?.[0] : undefined;
+    let covered = 0, next = at + 1;
+    while (secretWord !== undefined && next < words.length && covered < secretWord.length) covered += words[next++]!.length;
+    if (secretWord !== undefined && covered === secretWord.length) at = next - 1;
+    else name += words[at];
+  }
+  return name;
+}
 const SECRET_VALUE = [
   /AccountKey=/i,
   /SharedAccessKey/i,
   /SharedAccessSignature/i,
   /[?&]sig=/i,
   /-----BEGIN/,
-  /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/,
 ];
+// Outside a hosted run without a setting, text that assigns a value to sig, tempauth or a token is
+// hidden too, download URLs included. The name must stand alone, so $skiptoken and next_token stay.
+// A value that is exactly a placeholder, optionally quoted, is left alone.
+const SECRET_ASSIGNMENT = /(?<![\w$.-])(?:sig|tempauth|(?:access_|id_|refresh_)?token)=([^&\s#;]*)/gi;
+// A paging link carries Graph's own cursor, such as the token= of a drive delta link.
+const SECRET_IN_PAGING_LINK = /(?<![\w$.-])(?:sig|tempauth|(?:access|id|refresh)_token)=([^&\s#;]*)/gi;
 
-function secretKey(key: string): boolean {
-  if (key === "customAccountResetCredentialsUrl" || key === "customForgotMyPasswordText") return false;
-  const name = key.toLowerCase().replace(/[-_]/g, "");
-  return name === "sas" || name === "authorization" || name === "contentbytes" || name === "certificatedata" || name === "temporaryaccesspass" || SECRET_KEY.test(name) || KEY_SUFFIX.test(name);
+// A placeholder may sit in quotes, or before the closing quote of a quoted flag such as 'password=<placeholder>'.
+function isPlaceholder(value: string): boolean {
+  const bare = value.replace(/^["']/, "").replace(/["']$/, "");
+  return alreadyHidden(bare);
 }
 
-// Shared redaction for reads, mutation previews and audit metadata: secret
-// key names and sentinel values become the marker before buffering, output
-// or journaling. WRITE-00 reuses this so previews never leak secrets.
+function secretText(value: string, legacy: boolean, assignment = SECRET_ASSIGNMENT): boolean {
+  if (SECRET_VALUE.some(pattern => pattern.test(value)) || hasJwt(value)) return true;
+  if (legacy) return false;
+  for (const [, assigned] of value.matchAll(assignment)) if (assigned !== "" && !isPlaceholder(assigned!)) return true;
+  return false;
+}
+
+/**
+ * A Graph reason placed inside a message of the tool's own, such as a refused write: the tool's own
+ * credentials are always replaced, and outside showSecrets every secret-looking part is replaced in
+ * place, so the rest of the reason stays readable.
+ */
+export function hideGraphText(text: string): string {
+  const own = redactRegisteredText(text);
+  if (vendorSecretMode() === "shown") return own;
+  const hide = (value: string): string => (isPlaceholder(value) ? value : REDACTED);
+  return own
+    .replace(/-----BEGIN [A-Z0-9 ]{1,40}-----[\s\S]*?(?:-----END [A-Z0-9 ]{1,40}-----|$)/g, REDACTED)
+    .replace(/\beyJ[\w-]+(\.[\w-]+\.[\w-]*)?/g, (match, rest: string | undefined) => (rest === undefined ? match : REDACTED))
+    .replace(/\b((?:proxy-)?authorization[ \t]{0,8}[:=][ \t]{0,8})((?:bearer|basic|negotiate|token)[ \t]{1,8})?([^\s,;"'<>]+)/gi,
+      (_match, head: string, scheme: string | undefined, value: string) => `${head}${scheme ?? ""}${hide(value)}`)
+    .replace(/"([^"\\\n]{1,80})"([ \t]{0,8}:[ \t]{0,8})"((?:[^"\\\n]|\\.)*)"/g,
+      (match, name: string, colon: string, value: string) => (secretKey(name) ? `"${name}"${colon}"${hide(value)}"` : match))
+    .replace(/(?<![A-Za-z0-9_.-])([A-Za-z0-9_.$-]{1,80})([ \t]{0,8}=[ \t]{0,8})("(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?|[^\s"'&;,<>]+)/g,
+      (match, name: string, separator: string, value: string) => (textSecretName(name) ? `${name}${separator}${hide(value)}` : match));
+}
+
+function textSecretName(name: string): boolean {
+  if (/^\$?(?:skip|delta)token$/i.test(name)) return false;
+  return /^(?:sig|tempauth|pwd|sharedaccesssignature)$/i.test(name) || secretKey(name.replace(/^\$/, ""));
+}
+
+// A JWT-shaped run: `eyJ` and two dot-separated parts. Each run is matched once
+// and its dots are optional, so no input makes the scan quadratic.
+function hasJwt(value: string): boolean {
+  for (const match of value.matchAll(/\beyJ[\w-]+(\.[\w-]+\.[\w-]*)?/g)) if (match[1] !== undefined) return true;
+  return false;
+}
+
+
+/**
+ * Whether Graph answers this request with a secret value: a new application
+ * password, a Temporary Access Pass, a generated reset password, a BitLocker
+ * recovery key or a device's local administrator password. Setting or
+ * removing a credential without getting one back is an ordinary write.
+ */
+export function returnsSecret(method: string, path: string, query: Readonly<Record<string, string>> = {}): boolean {
+  // A key in parentheses, recoveryKeys('k'), counts as its own segment, and a trailing $value changes nothing.
+  const segments = policySegments(path).flatMap(segment => /\(\s*[^)\s]/.test(segment) ? [actionName(segment), "(key)"] : [actionName(segment)])
+    .filter((segment, at, all) => at < all.length - 1 || segment !== "$value");
+  const last = segments.at(-1);
+  const select = Object.entries(query).filter(([key]) => key.toLowerCase() === "$select")
+    .flatMap(([, value]) => value.toLowerCase().split(",").map(field => field.trim()));
+  const selects = (field: string) => select.includes(field) || select.includes("*");
+  if (method.toUpperCase() === "POST") return ["addpassword", "resetpassword", "temporaryaccesspassmethods"].includes(actionName(policySegments(path).at(-1) ?? ""));
+  if (method.toUpperCase() !== "GET") return false;
+  const under = (root: string) => segments.slice(0, root.split("/").length).join("/") === root;
+  if (under("informationprotection/bitlocker/recoverykeys")) {
+    return (segments.length === 5 && last === "key") || ((segments.length === 3 || segments.length === 4) && selects("key"));
+  }
+  if (under("directory/devicelocalcredentials")) {
+    return (segments.length === 4 && last === "credentials") || ((segments.length === 2 || segments.length === 3) && selects("credentials"));
+  }
+  return false;
+}
+
+/**
+ * Refuses a request whose answer is a secret before anything is sent, unless
+ * the profile shows secrets. A hosted profile without a showSecrets setting
+ * sends what 0.1 sent and hides the answer.
+ */
+export function assertSecretAllowed(profile: AnyProfile, method: string, path: string, query?: Readonly<Record<string, string>>): void {
+  if (profile.showSecrets || keepsLegacySecrets(profile) || !returnsSecret(method, path, query)) return;
+  throw new AxiError(`blocked: ${method.toUpperCase()} ${path} returns a secret, and this profile hides secrets`, "SECRETS_HIDDEN", ["Nothing was sent", SHOW_SECRETS_HINT]);
+}
+
+function secretKey(key: string, rule: NameRule = "text"): boolean {
+  if (key === "customAccountResetCredentialsUrl" || key === "customForgotMyPasswordText") return false;
+  const name = vendorSecretMode() === "hosted" ? key.toLowerCase().replace(/[-_]/g, "") : undescribedName(key);
+  return name === "sas" || name === "authorization" || name === "contentbytes" || name === "certificatedata" || name === "temporaryaccesspass" || NAME_RULES[rule](name);
+}
+
+/**
+ * The caller's own secrets in a write body: text under a credential-named field. Graph may echo one,
+ * so it is hidden where a value equals it whole and as a whole word in that write's error, never
+ * inside other text, never in object keys and without the notice. A hosted run keeps 0.1 output.
+ */
+export function callerSecrets(payload: unknown): string[] {
+  if (vendorSecretMode() === "hosted") return [];
+  const found: string[] = [];
+  const visit = (value: unknown, key?: string) => {
+    if (typeof value === "string") { if (key !== undefined && key.toLowerCase() !== "key" && secretKey(key) && value.trim() && !isPlaceholder(value)) found.push(value); }
+    else if (Array.isArray(value)) value.forEach(item => visit(item, key));
+    else if (value && typeof value === "object") {
+      // In a {key, value} pair the key names the secret and the value holds it.
+      const pair = value as { key?: unknown; value?: unknown };
+      for (const [name, child] of Object.entries(value)) visit(child, name === "value" && typeof pair.key === "string" && secretKey(pair.key) ? "secret" : name);
+    }
+  };
+  visit(payload);
+  return found.sort((a, b) => b.length - a.length);
+}
+export function hideCallerValues(value: unknown, secrets: readonly string[]): unknown {
+  if (!secrets.length) return value;
+  if (typeof value === "string") return secrets.includes(value) ? REDACTED : value;
+  if (Array.isArray(value)) return value.map(item => hideCallerValues(item, secrets));
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, hideCallerValues(child, secrets)]));
+  return value;
+}
+export function hideCallerWords(text: string, secrets: readonly string[]): string {
+  for (const secret of secrets) text = text.replace(new RegExp(`(?<![\\p{L}\\p{N}])${secret.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "gu"), REDACTED);
+  return text;
+}
+
+// Shared redaction for reads and results: secret key names and sentinel values
+// are hidden before buffering or output, following the profile's showSecrets.
+// The cli finishes the marks and adds the notice for what is printed.
 export function redactGraphValue(value: unknown): unknown {
   return redact(value);
 }
 
-function redact(value: unknown, projectCredentials = false): unknown {
-  if (typeof value === "string") return SECRET_VALUE.some(pattern => pattern.test(value)) ? REDACTED : redactSecrets(value);
-  if (Array.isArray(value)) return value.map(child => redact(child, projectCredentials));
+/** Redaction for previews and the caller's own input: secret values stay hidden whatever showSecrets says. */
+export function hideGraphValue(value: unknown): unknown {
+  return redact(value, false, true);
+}
+
+/** Redaction for the local write journal, which is a file, so every mark is finished before it is written. */
+export function redactJournalValue(value: unknown): unknown {
+  return finishRedaction(redact(value)).value;
+}
+
+function isEmpty(value: unknown): boolean {
+  return value === null || value === undefined || value === "" || (Array.isArray(value) && value.length === 0) ||
+    (typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 0);
+}
+
+function redact(value: unknown, projectCredentials = false, preview = false): unknown {
+  const mode = vendorSecretMode();
+  if (mode === "shown" && !preview) return redactRegistered(value, projectCredentials);
+  const legacy = mode === "hosted";
+  if (typeof value === "string") return secretText(value, legacy) ? hiddenMark() : redactRegisteredText(value);
+  if (Array.isArray(value)) return value.map(child => redact(child, projectCredentials, preview));
   if (value === null || typeof value !== "object") return value;
   const record = value as Record<string, unknown>;
   const pairKey = Object.keys(record).find(key => key.toLowerCase() === "key");
@@ -284,14 +459,38 @@ function redact(value: unknown, projectCredentials = false): unknown {
       if (projectCredentials && (key === "keyCredentials" || key === "passwordCredentials")) {
         const entries = Array.isArray(child) ? child : [];
         return [key, entries.filter(entry => entry !== null && typeof entry === "object" && !Array.isArray(entry))
-          .map(entry => redact(Object.fromEntries(SAFE_CREDENTIAL_FIELDS.filter(field => Object.hasOwn(entry, field)).map(field => [field, entry[field]])), true))];
+          .map(entry => redact(Object.fromEntries(SAFE_CREDENTIAL_FIELDS.filter(field => Object.hasOwn(entry, field)).map(field => [field, entry[field]])), true, preview))];
       }
-      if (secretPair && key === pairKey) return [key, redact(child, projectCredentials)];
-      if (secretPair && key === pairValue) return [key, REDACTED];
-      const sensitive = secretKey(key) || key === "phoneNumber" || key === "storageLocation";
-      return [key, sensitive && (typeof child === "string" || key === "clientSecret" || key === "certificateData") ? REDACTED : redact(child, projectCredentials)];
+      if (secretPair && key === pairKey) return [key, redact(child, projectCredentials, preview)];
+      if (secretPair && key === pairValue) return [key, alreadyHidden(child) ? child : hiddenMark()];
+      if (typeof child === "string" && /@odata\.(?:next|delta)link$/i.test(key)) return [key, secretText(child, legacy, SECRET_IN_PAGING_LINK) ? hiddenMark() : redactRegisteredText(child)];
+      const sensitive = secretKey(key, legacy ? "text" : nameRuleFor(child)) || key === "phoneNumber" || key === "storageLocation";
+      // A hosted run without a showSecrets setting keeps the 0.1 rule, which hid only text and two named fields.
+      const wholeField = key === "clientSecret" || key === "certificateData";
+      const hide = sensitive && (legacy ? typeof child === "string" || wholeField : !isEmpty(child) && (wholeField || !Array.isArray(child)));
+      // In a list under a secret-looking name, scalars are hidden and records keep their own field rules.
+      if (sensitive && !legacy && Array.isArray(child) && !hide) {
+        return [key, child.map(item => isEmpty(item) || typeof item === "object" || typeof item === "boolean" ? redact(item, projectCredentials, preview) : alreadyHidden(item) ? item : hiddenMark())];
+      }
+      return [key, hide ? alreadyHidden(child) ? child : hiddenMark() : redact(child, projectCredentials, preview)];
     }),
   );
+}
+
+// showSecrets: Graph's values pass through, and only registered secrets, the
+// tool's own credentials, are replaced. Credential projections still apply.
+function redactRegistered(value: unknown, projectCredentials: boolean): unknown {
+  if (typeof value === "string") return redactRegisteredText(value);
+  if (Array.isArray(value)) return value.map(child => redactRegistered(child, projectCredentials));
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, child]) => {
+    if (projectCredentials && (key === "keyCredentials" || key === "passwordCredentials")) {
+      const entries = Array.isArray(child) ? child : [];
+      return [key, entries.filter(entry => entry !== null && typeof entry === "object" && !Array.isArray(entry))
+        .map(entry => redactRegistered(Object.fromEntries(SAFE_CREDENTIAL_FIELDS.filter(field => Object.hasOwn(entry, field)).map(field => [field, entry[field]])), true))];
+    }
+    return [key, redactRegistered(child, projectCredentials)];
+  }));
 }
 
 function splitPath(path: string): string[] {
@@ -346,12 +545,40 @@ function sensitiveArea(route: string): SensitiveArea | "mail" | null {
   return null;
 }
 
+// The one reading of a route for every rule: decoded once, lower-cased, split
+// on encoded slashes, without empty segments, and with dot segments resolved
+// as the URL parser resolves them before the request is sent.
 function policySegments(route: string): string[] {
+  let decoded: string[];
   try {
-    return splitPath(route).flatMap(segment => decodeURIComponent(segment).toLowerCase().split("/"));
+    decoded = splitPath(route).flatMap(segment => decodeURIComponent(segment).toLowerCase().split("/"));
   } catch {
     throw new AxiError("Invalid path encoding", "VALIDATION_ERROR");
   }
+  const segments: string[] = [];
+  for (const segment of decoded) {
+    if (segment === "..") segments.pop();
+    else if (segment !== "." && segment !== "") segments.push(segment);
+  }
+  return segments;
+}
+
+// The action a segment names: without the microsoft.graph. namespace, call
+// parentheses, `;` parameters and trailing dots, commas or white space.
+function actionName(segment: string): string {
+  return segment.replace(/^(?:microsoft\.graph\.)+/, "").replace(/[(;].*$/, "").replace(/[.,\s]+$/, "");
+}
+
+/** Query parameters by name. A name given twice, in any letter case, is refused, so no check reads a different copy than Graph. */
+export function uniqueQuery(params: Iterable<[string, string]>, fail: (key: string) => never): Record<string, string> {
+  const out: Record<string, string> = Object.create(null);
+  const seen = new Set<string>();
+  for (const [key, value] of params) {
+    if (seen.has(key.toLowerCase())) fail(key);
+    seen.add(key.toLowerCase());
+    out[key] = value;
+  }
+  return out;
 }
 
 function rawMailOperation(operation: SessionOperation): SessionOperation | undefined {
@@ -790,7 +1017,10 @@ interface CursorState {
 }
 
 function encodeCursor(operation: SessionOperation, state: CursorState): string {
-  const payload = { v: 3, op: operation.id, next: state.next ?? null, buffered: state.buffered, seen: state.seen.slice(-MAX_SEEN), query: state.query, consistencyLevel: state.consistencyLevel ?? null, context: state.context, identity: state.identity, total: state.total, searchRows: state.searchRows, singleResource: state.singleResource, metadata: state.metadata };
+  // A cursor outlives this process, so it carries finished markers and the rows that had a hidden value.
+  const rows = state.buffered.map(row => finishRedaction(row));
+  const hiddenRows = rows.flatMap((row, index) => row.hidden ? [index] : []);
+  const payload = { v: 3, op: operation.id, next: state.next ?? null, buffered: rows.map(row => row.value), ...(hiddenRows.length ? { hiddenRows } : {}), seen: state.seen.slice(-MAX_SEEN), query: state.query, consistencyLevel: state.consistencyLevel ?? null, context: state.context, identity: state.identity, total: state.total, searchRows: state.searchRows, singleResource: state.singleResource, metadata: finishRedaction(state.metadata).value };
   return Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
 }
 
@@ -804,7 +1034,7 @@ function decodeCursor(operation: SessionOperation, cursor: string, expandable: E
   } catch {
     throw new AxiError("Invalid collection cursor", "VALIDATION_ERROR", ["Resume with the cursor from a partial result of the same operation"]);
   }
-  const record = payload as { v?: unknown; op?: unknown; next?: unknown; buffered?: unknown; seen?: unknown; query?: unknown; consistencyLevel?: unknown; context?: unknown; identity?: unknown; total?: unknown; searchRows?: unknown; singleResource?: unknown; metadata?: unknown };
+  const record = payload as { v?: unknown; op?: unknown; next?: unknown; buffered?: unknown; hiddenRows?: unknown; seen?: unknown; query?: unknown; consistencyLevel?: unknown; context?: unknown; identity?: unknown; total?: unknown; searchRows?: unknown; singleResource?: unknown; metadata?: unknown };
   if (!record || typeof record !== "object" || record.v !== 3 || record.op !== operation.id || !(record.next === null || typeof record.next === "string") || !Array.isArray(record.buffered) || !Array.isArray(record.seen) || !record.query || typeof record.query !== "object" || Array.isArray(record.query) || !(record.consistencyLevel === null || record.consistencyLevel === "eventual") || typeof record.context !== "string" || !/^[0-9a-f]{64}$/.test(record.context) || !(record.identity === null || (typeof record.identity === "string" && /^[0-9a-f]{64}$/.test(record.identity)))) {
     throw new AxiError("Invalid collection cursor", "VALIDATION_ERROR", ["Resume with the cursor from a partial result of the same operation"]);
   }
@@ -812,6 +1042,9 @@ function decodeCursor(operation: SessionOperation, cursor: string, expandable: E
     throw new AxiError("Invalid collection cursor", "VALIDATION_ERROR", ["Resume with the cursor from a partial result of the same operation"]);
   }
   if (record.buffered.length > 5000) throw new AxiError("Invalid collection cursor", "VALIDATION_ERROR", ["The cursor buffers at most one fetched page"]);
+  const buffered = record.buffered;
+  const hiddenRows = record.hiddenRows ?? [];
+  if (!Array.isArray(hiddenRows) || hiddenRows.some(index => !Number.isSafeInteger(index) || index < 0 || index >= buffered.length)) throw new AxiError("Invalid collection cursor", "VALIDATION_ERROR");
   if (record.singleResource !== undefined && typeof record.singleResource !== "boolean") throw new AxiError("Invalid collection cursor", "VALIDATION_ERROR");
   if (record.metadata !== undefined && (!record.metadata || typeof record.metadata !== "object" || Array.isArray(record.metadata))) throw new AxiError("Invalid collection cursor", "VALIDATION_ERROR");
   const total = record.total === undefined ? null : record.total;
@@ -825,7 +1058,10 @@ function decodeCursor(operation: SessionOperation, cursor: string, expandable: E
   // collect re-checks a resumed query against the profile before sending.
   checkQueryContext(query, consistencyLevel, isMailOperation(operation), operation.disposition === "raw", expandable);
   if (record.searchRows !== undefined && (typeof record.searchRows !== "number" || !Number.isSafeInteger(record.searchRows) || record.searchRows < 0 || record.searchRows >= 1000)) throw new AxiError("Invalid search cursor count", "VALIDATION_ERROR");
-  return { next: record.next ?? undefined, buffered: record.buffered.map(row => redact(row, operation.disposition !== "raw")), seen: [...record.seen], query, consistencyLevel, context: record.context, identity: record.identity, total, searchRows: record.searchRows as number | undefined, singleResource: record.singleResource as boolean | undefined, metadata: redact(record.metadata) as Record<string, unknown> | undefined };
+  return { next: record.next ?? undefined, buffered: buffered.map((row, index) => {
+    const shown = redact(row, operation.disposition !== "raw");
+    return hiddenRows.includes(index) ? hideAgain(shown) : shown;
+  }), seen: [...record.seen], query, consistencyLevel, context: record.context, identity: record.identity, total, searchRows: record.searchRows as number | undefined, singleResource: record.singleResource as boolean | undefined, metadata: redact(record.metadata) as Record<string, unknown> | undefined };
 }
 
 function nextLinkOf(body: unknown): string | undefined {
@@ -863,14 +1099,21 @@ function valuesOf(operation: SessionOperation, response: TransportResponse, body
 
 function decodeReadBody(operation: SessionOperation, response: TransportResponse, rawDigest?: RawDigest): unknown {
   if (!response.body) throw new ResponseShapeError(`Graph returned an empty success body for ${operation.id}`, operation, response);
+  let body: ReadonlyJson;
   try {
-    const body: unknown = JSON.parse(response.body);
-    // Inside this try, so an error that quotes the raw body never leaves it.
-    if (rawDigest) rawDigest.value = createHash("sha256").update(JSON.stringify(rawDigest.of(body)) ?? "").digest("hex");
-    return redact(body, operation.disposition !== "raw");
+    body = JSON.parse(response.body) as ReadonlyJson;
   } catch {
     throw new ResponseShapeError(`Graph returned a non-JSON success body for ${operation.id}`, operation, response);
   }
+  if (rawDigest) {
+    // A failing pick may quote the raw body, so its error never leaves here.
+    try {
+      rawDigest.value = createHash("sha256").update(JSON.stringify(rawDigest.of(body)) ?? "").digest("hex");
+    } catch {
+      throw new ResponseShapeError(`Graph returned a success body for ${operation.id} without the reviewed fields`, operation, response);
+    }
+  }
+  return redact(body, operation.disposition !== "raw");
 }
 
 export class GraphSession {
@@ -901,11 +1144,13 @@ export class GraphSession {
       try {
         operation = sessionOperation({ operation: rawReadOperation(version, path!), raw: true });
         if (policySegments(path!).includes("$batch")) throw new AxiError("Nested batches are unsupported", "POLICY_DENIED");
-        const query = Object.fromEntries(new URLSearchParams(queryParts[0] ?? ""));
+        const query = uniqueQuery(new URLSearchParams(queryParts[0] ?? ""), key => { throw new AxiError(`Duplicate batch query key ${key}`, "POLICY_DENIED"); });
         checkQueryContext(query, request.headers && header(request.headers, "ConsistencyLevel") === "eventual" ? "eventual" : undefined, isMailOperation(operation), true, expandableAreas(profile));
         this.authorizePolicy(profile, operation);
         if (isMailOperation(operation) && request.method === "GET") checkMailScopes(profile, scopes, operation);
+        assertSecretAllowed(profile, request.method, path!, query);
       } catch (error) {
+        if (error instanceof AxiError && error.code === "SECRETS_HIDDEN") throw error;
         throw new AxiError(error instanceof Error ? error.message : "Batch request denied", "POLICY_DENIED");
       }
     }
@@ -972,6 +1217,7 @@ export class GraphSession {
     }
     if (args.hunting) throw new AxiError("Hunting input is only allowed for the reviewed hunting action", "VALIDATION_ERROR");
     const query = args.query ?? {};
+    assertSecretAllowed(profile, operation.method, operation.path, query);
     checkQueryContext(query, args.consistencyLevel, isMailOperation(operation), operation.disposition === "raw", expandableAreas(profile));
     const params = args.params ?? {};
     const url = `https://${GRAPH_HOST}/${operation.version}/${buildPath(operation.path, params, args.raw)}${buildQuery(query, args.raw)}`;
@@ -1019,6 +1265,7 @@ export class GraphSession {
     const resumed = args.cursor === undefined ? undefined : decodeCursor(operation, args.cursor, expandableAreas(profile));
     if (isMailOperation(operation) && resumed?.buffered.length) throw new AxiError("Mail cursors cannot contain buffered rows", "VALIDATION_ERROR");
     const query = { ...resumed?.query, ...args.query };
+    assertSecretAllowed(profile, operation.method, operation.path, query);
     if (rawMail && query.$top === undefined) query.$top = String(args.limit ?? 100);
     if (isMailOperation(operation) && query.$top !== undefined) {
       if (!/^[1-9]\d*$/.test(query.$top)) throw new AxiError("Invalid mail page size", "VALIDATION_ERROR");
@@ -1226,7 +1473,7 @@ export class GraphSession {
     }
     if (operation.version === "beta" && !profile.preview) {
       throw new AxiError(`Beta Graph reads require a preview-enabled profile (${operation.id})`, "POLICY_DENIED", [
-        "Enable preview explicitly for beta reads; v1.0 stays the default with no fallback",
+        isHosted(profile) ? "Enable preview explicitly for beta reads; v1.0 stays the default with no fallback" : "The profile sets preview to false, so beta reads are refused; v1.0 has no fallback",
       ]);
     }
     const route = `/${policySegments(operation.path).join("/")}`;
@@ -1241,7 +1488,7 @@ export class GraphSession {
     }
     if (area === "files" && !profile.sensitiveAreas.includes(area)) {
       throw new AxiError(`Sensitive area ${area} is not enabled for this profile (${operation.id})`, "POLICY_DENIED", [
-        "Mail and file content stay disabled unless explicitly enabled for the profile",
+        isHosted(profile) ? "Mail and file content stay disabled unless explicitly enabled for the profile" : "The profile lists sensitiveAreas without this area",
       ]);
     }
     if (operation.disposition !== "raw" && !EXECUTABLE_DISPOSITIONS.has(operation.disposition)) {
@@ -1340,9 +1587,12 @@ export class GraphSession {
         await clock.sleep(wait, signal);
         continue;
       }
-      const result = opts.scalar === true ? this.translateScalar(operation, response) : this.translate(operation, response, opts.rawDigest);
+      // The digest reaches the caller only for an answer that met the deadline.
+      const digest: RawDigest | undefined = opts.rawDigest && { of: opts.rawDigest.of };
+      const result = opts.scalar === true ? this.translateScalar(operation, response) : this.translate(operation, response, digest);
       signal?.throwIfAborted();
       if (clock.now() >= deadline) throw new AxiError(`Graph deadline for ${operation.id} is exceeded`, "GRAPH_ERROR", ["Narrow the query before retrying"]);
+      if (opts.rawDigest) opts.rawDigest.value = digest!.value;
       return result;
     }
   }

@@ -75,8 +75,20 @@ export function installHooksWithoutCodexConfig(targets: HookTargets, options: Ho
   }
   if (failures.length > 0 && !independent) return [...failures, "Nothing was written"];
 
+  // Every target is read again before the first write, so a change to any of
+  // them stops the whole install with nothing written.
+  let stale = false;
+  for (const { path, before } of updates) {
+    try {
+      if (read(path) === before) continue;
+      failures.push(`${path}: changed while setup was running`);
+    } catch (error) {
+      failures.push(`${path}: ${describe(error)}`);
+    }
+    stale = true;
+  }
   const written: string[] = [];
-  for (const { path, before, content } of updates) {
+  for (const { path, before, content } of stale ? [] : updates) {
     try {
       if (read(path) !== before) {
         failures.push(`${path}: changed while setup was running`);

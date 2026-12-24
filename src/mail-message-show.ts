@@ -23,8 +23,9 @@ export async function showMailMessage(session: GraphSession, flags: Record<strin
   const operation = resolveSessionOperation("v1.0", "GET", `${mailbox === "me" ? "/me" : "/users/{user-id}"}/messages/{message-id}`);
   const params: Record<string, string> = { "message-id": String(flags.id) };
   if (mailbox !== "me") params["user-id"] = mailbox;
+  if (profile.mode === "application" && flags.scopes !== undefined) throw new AxiError("Application profiles cannot specify delegated scopes", "VALIDATION_ERROR", [help]);
   const raw = await session.execute({ profile, operation, params, query: { $select: fields.join(",") },
-    scopes: profile.mode === "delegated" ? [MAIL_MESSAGE_SCOPE] : undefined,
+    scopes: profile.mode === "delegated" ? flags.scopes === undefined ? [MAIL_MESSAGE_SCOPE] : String(flags.scopes).split(",").map(scope => scope.trim()) : undefined,
     mailBodyType: body === "none" ? undefined : body as "text" | "html" });
   const output = mailText(flags.full === true);
   const malformed = () => new AxiError("Graph returned malformed message details", "GRAPH_ERROR");

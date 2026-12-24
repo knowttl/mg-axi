@@ -2,14 +2,15 @@
 
 Contents: [Gates](#write-gates-and-permissions) • [Read permissions](#read-permissions)
 
-Seventeen named mutations and two guarded mail downloads are disabled by default and can be enabled.
-**Named writes require manual profile opt-in, an operation allowlist, `--execute` and exact target confirmation.**
-Without `--execute`, a named write previews the change and journals nothing, but preview still requires the write-enabled profile and prerequisite read access.
-`MG_AXI_READ_ONLY=1` overrides profile opt-in.
+Seventeen named mutations and two guarded mail downloads are available without a setting, and Graph and the caller's role decide what they may change.
+**Named writes require `--execute` and exact target confirmation.**
+Without `--execute`, a named write previews the change and journals nothing, and preview still requires prerequisite read access.
+`MG_AXI_READ_ONLY=1` or `"allowWrites": false` refuses every write, and an `operations` list limits named writes to the listed operations.
+A mail download needs `--execute` and an exact confirmation, so it is a write and follows the write setting, and a present `operations` list still applies.
 See the [raw API write execution contract](execution.md#raw-api-writes) for passthrough commands.
 Named beta writes remain blocked.
 
-Manually add a `writes` object to the intended profile in the configuration file:
+To restrict a profile, manually add a `writes` object to it in the configuration file, for example to allow only one named write:
 
 ```json
 "writes": {
@@ -18,7 +19,7 @@ Manually add a `writes` object to the intended profile in the configuration file
 }
 ```
 
-No CLI command enables this policy.
+No CLI command changes this policy.
 The operation names are exact and scoped to the configured tenant:
 
 | Command | Allowlist operation | `--confirm` repeats |

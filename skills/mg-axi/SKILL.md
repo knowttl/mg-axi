@@ -12,6 +12,7 @@ user-invocable: false
 Agent-ergonomic CLI for Microsoft Graph. Inspect Microsoft Graph capabilities. Reads and writes follow the identity's Graph permissions, named writes preview first and raw api writes are sent directly.
 Entra SOC, Defender XDR hunting and mailbox controls through token-efficient TOON output. Reads and writes follow the identity's Graph permissions, and a profile with `writes.allowWrites: false` or `MG_AXI_READ_ONLY=1` never writes.
 Start investigations with the [compact agent guide](https://github.com/knowttl/mg-axi/blob/main/docs/agent-guide.md); use this skill as the complete reference.
+A run Artium hosts keeps the 0.1 rules where this skill describes wider ones: hunting accepts one read-only table pipeline, mail rules cannot forward, redirect or permanently delete, and `--acknowledge-risk` does not exist. See [hosted rules](https://github.com/knowttl/mg-axi/blob/main/docs/configuration.md#hosted-rules).
 
 ## Mail pack
 

@@ -1,10 +1,12 @@
 // A run Artium hosts keeps the 0.1.22 rules. Every case here did something else in 0.2.0,
 // and the expected values were recorded from 0.1.22 with the same requests and answers.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test, type TestContext } from "node:test";
 import type { TransportRequest } from "../dist/graph-session.js";
 import type { MutationTransportRequest } from "../dist/mutations.js";
@@ -89,6 +91,7 @@ for (const argv of [
   ["api", "get", `/users/${user}`, "--query", "$EXPAND=messages"],
   ["api", "patch", `/users/${user}`, "--query", "$expand=messages", "--body", "{}"],
   batch("/users?%24EXPAND=messages"),
+  batch("/users?$expand=messages&$expand=manager"),
   batch("/users?$top=1&$top=2"),
   ["api", "get", "/users", "--query", "$top=1&$TOP=2"],
 ]) test(`hosted runs still send what 0.1 sent: ${argv.slice(0, 3).join(" ")} ${argv[4]!.slice(0, 80)}`, async t => {
@@ -115,11 +118,20 @@ for (const argv of listings) {
   });
 }
 
-test("a hosted failed mail write prints no Graph error code", async t => {
-  const f = hosted(t, request => request.method === "GET" ? { body: { id: "m1", isRead: false } } : { status: 403, body: { error: { code: "VENDORCODE-403 AccountKey=VENDORSECRET-403", message: "x" } } });
+test("an edited hosted cursor still sends the $expand spelling 0.1 sent", async t => {
+  const f = hosted(t, request => page(request, "?$skiptoken=n"));
+  const paged = ["api", "get", "/users", "--limit", "1"], cursor = JSON.parse(Buffer.from(text((await f.run(paged)).cursor), "base64url").toString("utf8"));
+  for (const query of ["$EXPAND=messages", "$expand=messages&$expand=manager"]) {
+    await f.run([...paged, "--cursor", Buffer.from(JSON.stringify({ ...cursor, buffered: [], next: `${cursor.next.split("?")[0]}?${query}` })).toString("base64url")]);
+    assert.equal(f.sent.at(-1)!.url, `https://graph.microsoft.com/v1.0/users?${query}`);
+  }
+});
+
+for (const status of [400, 403, 409, 412, 429]) test(`a hosted mail write that fails with ${status} prints no Graph error code`, async t => {
+  const f = hosted(t, request => request.method === "GET" ? { body: { id: "m1", isRead: false } } : { status, body: { error: { code: "VENDORCODE AccountKey=VENDORSECRET", message: "x" } } });
   const [result] = records((await f.run(["mail", "message", "mark", "--mailbox", mailbox, "--ids", "m1", "--state", "read", "--execute", "--confirm", "m1"])).results);
   assert.deepEqual(Object.keys(result!), ["id", "status", "auditId", "httpStatus"]);
-  assert.deepEqual([result!.status, result!.httpStatus], ["failed", 403]);
+  assert.deepEqual([result!.status, result!.httpStatus], ["failed", status]);
 });
 
 const forward = { forwardTo: [{ emailAddress: { address: "out@example.test" } }] };
@@ -218,6 +230,14 @@ test("a hosted run hides a paging link under a secret-looking name", async t => 
   const link = "https://graph.microsoft.com/v1.0/x?$skiptoken=vendor";
   const shown = await hosted(t, () => ({ body: { id: "a", displayName: "shown", "tokenIssuancePolicies@odata.nextLink": link } })).run(["api", "get", "/servicePrincipals/a"]);
   assert.deepEqual([shown.displayName, shown["tokenIssuancePolicies@odata.nextLink"]], ["shown", "***redacted***"]);
+});
+
+// Texts, hints and cut places of 0.1.22 that no single rule above covers, through the package's own CLI. See fixtures/hosted-cases.mjs.
+test("hosted commands answer as recorded from 0.1", () => {
+  const recorded = JSON.parse(readFileSync(new URL("./fixtures/hosted-cases-0.1.json", import.meta.url), "utf8")) as { name: string }[];
+  const child = spawnSync(process.execPath, [fileURLToPath(new URL("./fixtures/hosted-cases.mjs", import.meta.url)), fileURLToPath(new URL("..", import.meta.url))], { encoding: "utf8" });
+  assert.equal(child.stderr, "");
+  assert.deepEqual(JSON.parse(child.stdout), recorded);
 });
 
 // Hashes of the 0.1.22 help. A new command needs no entry. Changing the hosted help of a 0.1 command is a

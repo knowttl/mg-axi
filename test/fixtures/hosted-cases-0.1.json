@@ -1,0 +1,274 @@
+[
+  {
+    "name": "setup text",
+    "args": [
+      "setup"
+    ],
+    "answers": [],
+    "line": "  mail: ",
+    "exitCode": 0,
+    "requests": [],
+    "output": [
+      "  mail: \"mail folder list/show --mailbox <user-id|upn|me>; explicit mail pack, delegated Mail.ReadBasic for own mailbox or scoped Exchange RBAC Application Mail.ReadBasic; no Entra mail application grants\""
+    ]
+  },
+  {
+    "name": "a mail write refused before the send keeps the one guidance",
+    "args": [
+      "mail",
+      "message",
+      "mark",
+      "--mailbox",
+      "mailbox@contoso.example",
+      "--ids",
+      "m1,m2",
+      "--state",
+      "read"
+    ],
+    "answers": [
+      {
+        "body": {
+          "id": "m1"
+        }
+      }
+    ],
+    "exitCode": 1,
+    "requests": [
+      "GET https://graph.microsoft.com/v1.0/users/mailbox%40contoso.example/messages/m1?%24select=id%2CisRead"
+    ],
+    "output": [
+      "results[2]:",
+      "  - id: m1",
+      "    status: failed",
+      "    code: GRAPH_ERROR",
+      "    guidance: Read back this target before continuing; never replay an uncertain intent",
+      "  - id: m2",
+      "    status: not-attempted",
+      "complete: false",
+      "help[3]: \"Delegated writes need Mail.ReadWrite; preview and fresh reads need Mail.Read. Application writes need scoped Exchange Application Mail.ReadWrite, with no Mail.* application grant in Entra\",Repeat with --execute and --confirm identical to --ids to apply this preview,Batch stopped; later IDs were not attempted. Read back failed or unknown targets before continuing"
+    ]
+  },
+  {
+    "name": "an elevated policy preview names the 0.1 flag",
+    "args": [
+      "entra",
+      "conditional-access",
+      "policy",
+      "update",
+      "--id",
+      "33333333-3333-4333-8333-333333333333",
+      "--state",
+      "enabled"
+    ],
+    "answers": [
+      {
+        "body": {
+          "id": "33333333-3333-4333-8333-333333333333",
+          "displayName": "P",
+          "state": "disabled",
+          "conditions": {
+            "clientAppTypes": [
+              "all"
+            ],
+            "applications": {
+              "includeApplications": [
+                "some-app"
+              ],
+              "excludeApplications": []
+            },
+            "users": {
+              "includeUsers": [
+                "All"
+              ],
+              "excludeUsers": [],
+              "excludeGroups": [],
+              "excludeRoles": []
+            }
+          },
+          "grantControls": {
+            "operator": "OR",
+            "builtInControls": [
+              "block"
+            ]
+          },
+          "sessionControls": null
+        }
+      }
+    ],
+    "exitCode": 0,
+    "requests": [
+      "GET https://graph.microsoft.com/v1.0/identity/conditionalAccess/policies/33333333-3333-4333-8333-333333333333?%24select=id%2CdisplayName%2Cstate%2Cconditions%2CgrantControls%2CsessionControls"
+    ],
+    "output": [
+      "preview:",
+      "  operation: entra.conditional-access.policy.update",
+      "  target: 33333333-3333-4333-8333-333333333333",
+      "  method: PATCH",
+      "  url: \"https://graph.microsoft.com/v1.0/identity/conditionalAccess/policies/33333333-3333-4333-8333-333333333333\"",
+      "  effect: disruptive",
+      "  changes[1]{field,current,proposed}:",
+      "    state,disabled,enabled",
+      "  noop: false",
+      "  lockout:",
+      "    available: true",
+      "    level: elevated",
+      "    findings[1]: \"scoped warning: client, application or other conditions limit coverage; this policy may still affect admins and break-glass access and requires acknowledgement\"",
+      "  concurrency: \"Graph documents no ETag or If-Match precondition for this endpoint, so fresh reads do not make the update atomic: another actor can change the policy between the read and the PATCH. The command sends no If-Match and promises no concurrency protection\"",
+      "help[4]: mg-axi entra conditional-access policy update --id 33333333-3333-4333-8333-333333333333 <reviewed field flags> --execute --confirm 33333333-3333-4333-8333-333333333333 --acknowledge-lockout-risk --profile soc,\"Policy updates are disruptive: the --execute run needs the typed --confirm value shown above\",Unverified admin and break-glass coverage needs --acknowledge-lockout-risk on the --execute run,mg-axi entra conditional-access policy show --id 33333333-3333-4333-8333-333333333333 --profile soc"
+    ]
+  },
+  {
+    "name": "a denied member add gives the 0.1 hints",
+    "args": [
+      "entra",
+      "group",
+      "member",
+      "add",
+      "--group",
+      "33333333-3333-4333-8333-333333333333",
+      "--user",
+      "44444444-4444-4444-8444-444444444444",
+      "--execute",
+      "--confirm",
+      "33333333-3333-4333-8333-333333333333"
+    ],
+    "answers": [
+      {
+        "body": {
+          "id": "33333333-3333-4333-8333-333333333333",
+          "displayName": "G",
+          "groupTypes": [],
+          "securityEnabled": true,
+          "isAssignableToRole": false
+        }
+      },
+      {
+        "body": {
+          "id": "44444444-4444-4444-8444-444444444444"
+        }
+      },
+      {
+        "body": {
+          "value": []
+        }
+      },
+      {
+        "body": {
+          "id": "33333333-3333-4333-8333-333333333333",
+          "displayName": "G",
+          "groupTypes": [],
+          "securityEnabled": true,
+          "isAssignableToRole": false
+        }
+      },
+      {
+        "body": {
+          "id": "44444444-4444-4444-8444-444444444444"
+        }
+      },
+      {
+        "body": {
+          "value": []
+        }
+      },
+      {
+        "status": 403,
+        "body": {
+          "error": {
+            "code": "Denied",
+            "message": "vendor reason"
+          }
+        }
+      }
+    ],
+    "exitCode": 1,
+    "requests": [
+      "GET https://graph.microsoft.com/v1.0/groups/33333333-3333-4333-8333-333333333333?%24select=id%2CdisplayName%2CisAssignableToRole%2CsecurityEnabled%2CgroupTypes%2CmailEnabled%2CmembershipRule%2CmembershipRuleProcessingState",
+      "GET https://graph.microsoft.com/v1.0/users/44444444-4444-4444-8444-444444444444?%24select=id",
+      "GET https://graph.microsoft.com/v1.0/groups/33333333-3333-4333-8333-333333333333/members?%24select=id",
+      "GET https://graph.microsoft.com/v1.0/groups/33333333-3333-4333-8333-333333333333?%24select=id%2CdisplayName%2CisAssignableToRole%2CsecurityEnabled%2CgroupTypes%2CmailEnabled%2CmembershipRule%2CmembershipRuleProcessingState",
+      "GET https://graph.microsoft.com/v1.0/users/44444444-4444-4444-8444-444444444444?%24select=id",
+      "GET https://graph.microsoft.com/v1.0/groups/33333333-3333-4333-8333-333333333333/members?%24select=id",
+      "POST https://graph.microsoft.com/v1.0/groups/33333333-3333-4333-8333-333333333333/members/$ref {\"@odata.id\":\"https://graph.microsoft.com/v1.0/directoryObjects/44444444-4444-4444-8444-444444444444\"}"
+    ],
+    "output": [
+      "error: \"Graph denied the membership add (403): the grant, role, licence or policy prerequisite is missing and Graph does not say which\"",
+      "code: GRAPH_ERROR",
+      "help[4]: User members need D/A GroupMember.ReadWrite.All; other member types need additional permissions and belong to a later slice,\"Delegated callers additionally need an Entra role with microsoft.directory/groups/members/update (for example Groups Administrator, User Administrator, Directory Writers, Identity Governance Administrator, or group owner)\",A 403 never proves which prerequisite is missing; do not retry blindly,mg-axi entra group member list --group 33333333-3333-4333-8333-333333333333 --profile soc"
+    ]
+  },
+  {
+    "name": "text is cut at 500 characters, also inside a marker",
+    "args": [
+      "entra",
+      "group",
+      "show",
+      "--id",
+      "33333333-3333-4333-8333-333333333333"
+    ],
+    "answers": [
+      {
+        "body": {
+          "id": "33333333-3333-4333-8333-333333333333",
+          "displayName": "G",
+          "groupTypes": [],
+          "securityEnabled": true,
+          "isAssignableToRole": false,
+          "description": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddopaque-fixture-token and more text"
+        }
+      }
+    ],
+    "exitCode": 0,
+    "requests": [
+      "GET https://graph.microsoft.com/v1.0/groups/33333333-3333-4333-8333-333333333333?%24select=id%2CdisplayName%2Cdescription%2Cmail%2CmailEnabled%2CmailNickname%2CsecurityEnabled%2CgroupTypes%2Cvisibility%2Cclassification%2CisAssignableToRole%2CcreatedDateTime%2CexpirationDateTime%2CrenewedDateTime%2CmembershipRule%2CmembershipRuleProcessingState"
+    ],
+    "output": [
+      "group:",
+      "  id: 33333333-3333-4333-8333-333333333333",
+      "  displayName: G",
+      "  description: \"ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd***reda... (truncated, 521 chars total)\"",
+      "  securityEnabled: true",
+      "  groupTypes: []",
+      "  isAssignableToRole: false",
+      "help[1]: mg-axi entra group show --id 33333333-3333-4333-8333-333333333333 --profile soc --full"
+    ]
+  },
+  {
+    "name": "a cursor holds hidden rows without naming them",
+    "args": [
+      "api",
+      "get",
+      "/applications",
+      "--limit",
+      "1"
+    ],
+    "answers": [
+      {
+        "body": {
+          "value": [
+            {
+              "id": "a"
+            },
+            {
+              "id": "b",
+              "password": "vendor-value"
+            }
+          ]
+        }
+      }
+    ],
+    "exitCode": 0,
+    "requests": [
+      "GET https://graph.microsoft.com/v1.0/applications"
+    ],
+    "output": [
+      "returned: 1",
+      "complete: false",
+      "value[1]{id}:",
+      "  a",
+      "reason: row limit reached; buffered remainder is preserved in the cursor",
+      "cursor: {\"v\":3,\"op\":\"v1.0:GET:/applications\",\"next\":null,\"buffered\":[{\"id\":\"b\",\"password\":\"***redacted***\"}],\"seen\":[\"61de5c5eeefa6ccb\"],\"query\":{},\"consistencyLevel\":null,\"context\":\"bf67f704b17137e00eca5205d6db9d5832070d4195f33675624bcd23d7870c34\",\"identity\":\"634026e2e8346a0d527f65fe131a14f642af75f95fcdbc8edd0a061f7352a372\",\"total\":null,\"singleResource\":false,\"metadata\":{}}",
+      "help[1]: \"Resume the same path, profile and scopes with --cursor - and supply the cursor token on stdin; use --limit <rows> or --all\""
+    ]
+  }
+]

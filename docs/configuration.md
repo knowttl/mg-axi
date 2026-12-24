@@ -65,7 +65,9 @@ A hosted run keeps the 0.1 rules for what a call may do, and no profile setting 
 
 - Hunting accepts one read-only table pipeline from the 0.1 list of tables, operators and functions, and sends the checked text with each `//` comment replaced by a space.
   Multi-line string literals (`~~~`) and U+2028 or U+2029 outside quoted strings are also refused, which 0.1 did not do.
-- The 0.1 `$expand` check refuses mail and file relationships in a query, a raw `$batch`, a cursor and a next link.
+- The 0.1 `$expand` check refuses mail and file relationships in a read's query, a raw `$batch`, a cursor and a next link.
+  As in 0.1, it does not see `$expand` in another letter case, such as `$EXPAND`, nor any `$expand` on a raw `api patch`, `api post` or other write.
+  In a `$batch` URL, a cursor or a next link that repeats `$expand`, it checks only the last one.
 - A delegated profile reaches only the signed-in user's own mailbox, and `.Shared` mail scopes are refused.
 - A Conditional Access update with an elevated lockout risk needs `--acknowledge-lockout-risk`, and one with a full-lockout risk is refused.
 - Role-assignable groups and groups whose role state Graph does not return are refused by `entra group member add`.

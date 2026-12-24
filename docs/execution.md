@@ -107,6 +107,7 @@ The user is verified through `GET:/users/{user-id}` with `$select=id` before pre
 Graph decides role-assignable groups.
 When `isAssignableToRole` is true, missing or malformed, the preview warns that the group may grant directory roles and that Graph needs RoleManagement.ReadWrite.Directory and Privileged Role Administrator.
 That preview prints a `riskAcknowledgement` digest, and execution needs `--acknowledge-risk <digest>` as well as `--confirm`.
+A hosted run follows the [hosted rules](configuration.md#hosted-rules) instead, where such a group is refused.
 Desired state is read through `GET:/groups/{group-id}/members` in the preview and rechecked before the single send; an incomplete member window proceeds to the POST where a duplicate 400 lands as a no-op.
 
 The WRITE-04 implementation in [entra-ca-policy-update](../src/entra-ca-policy-update.ts) supplies a READ-03 policy-show reread callback to the coordinator, reapplying lockout gates on each fresh effective policy before the single send.

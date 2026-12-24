@@ -3,7 +3,7 @@ import { ApplicationAuth } from "./app-auth.js";
 import { DelegatedAuth } from "./auth.js";
 import { GraphSession, resolveSessionOperation } from "./graph-session.js";
 import { createMutationCoordinator, mutationGraphFault, mutationHttpStatus, type MutationTransport } from "./mutations.js";
-import type { AnyProfile } from "./profiles.js";
+import { forRun, type AnyProfile } from "./profiles.js";
 import { ACKNOWLEDGE_RISK_FLAG, riskAcknowledgement } from "./risk-acknowledgement.js";
 
 // WRITE-01: the first named mutation, `mg-axi entra group member add`, behind
@@ -80,13 +80,31 @@ function readBackHint(groupId: string, profileName: string): string {
 // journals nothing; a refusal after intent reservation records NOT_SENT.
 type RoleAssignable = true | false | "unknown";
 
-function assertGroupWritable(group: unknown, groupId: string): { id: string; displayName: unknown; roleAssignable: RoleAssignable } {
+function groupRow(group: unknown): Record<string, unknown> {
   if (group === null || typeof group !== "object" || Array.isArray(group)) {
     fail("Graph returned a malformed group body", "GRAPH_ERROR", [
       "Single-group reads carry one group object; treat anything else as unknown, not empty",
     ]);
   }
-  const row = group as Record<string, unknown>;
+  return group as Record<string, unknown>;
+}
+
+// A hosted run keeps the 0.1 rule: no role-assignable group, and none Graph does not describe.
+function refuseRoleAssignable(row: Record<string, unknown>, groupId: string): void {
+  if (row["isAssignableToRole"] === true) {
+    fail(`Refusing role-assignable group ${groupId}: this command adds users to non-role-assignable groups only`, "OPERATION_BLOCKED", [
+      "Role-assignable membership needs RoleManagement.ReadWrite.Directory and Privileged Role Administrator; that grant belongs to a later slice, never to this command",
+      "Verify the group with mg-axi entra group show --id <group-id>",
+    ]);
+  }
+  if (row["isAssignableToRole"] !== false && row["isAssignableToRole"] !== null) {
+    fail(`Refusing group ${groupId}: its role-assignable state is unknown`, "OPERATION_BLOCKED", [
+      "Read back the group with mg-axi entra group show --id <group-id> before doing anything else",
+    ]);
+  }
+}
+
+function assertGroupWritable(row: Record<string, unknown>, groupId: string): void {
   if (typeof row["membershipRule"] === "string" && row["membershipRule"].trim() !== "") {
     fail(`Refusing dynamic-membership group ${groupId}: members come from its rule, not manual adds`, "OPERATION_BLOCKED", [
       "Manage membership through the group's membershipRule instead",
@@ -98,13 +116,16 @@ function assertGroupWritable(group: unknown, groupId: string): { id: string; dis
       "Verify the group with mg-axi entra group show --id <group-id>",
     ]);
   }
+}
+
+// Graph returns null for a group created without the property, which cannot hold roles.
+function roleState(row: Record<string, unknown>): RoleAssignable {
   const roleAssignable = row["isAssignableToRole"];
-  // Graph returns null for a group created without the property, which cannot hold roles.
-  return { id: groupId, displayName: row["displayName"], roleAssignable: roleAssignable === null ? false : typeof roleAssignable === "boolean" ? roleAssignable : "unknown" };
+  return roleAssignable === null ? false : typeof roleAssignable === "boolean" ? roleAssignable : "unknown";
 }
 
 type MembershipState = {
-  group: { id: string; displayName: unknown; roleAssignable: RoleAssignable };
+  group: { id: string; displayName: unknown; roleAssignable?: RoleAssignable };
   membersChecked: number;
   membersComplete: boolean;
   alreadyMember: boolean;
@@ -116,7 +137,7 @@ function isDuplicateReference(error: unknown): boolean {
   return fault !== null && /already exist/i.test(`${fault.code} ${fault.message}`);
 }
 
-function failedResult(status: number, groupId: string, userId: string, profileName: string): never {
+function failedResult(status: number, groupId: string, userId: string, profile: AnyProfile, profileName: string): never {
   const readBack = readBackHint(groupId, profileName);
   if (status === 400) {
     fail(`Graph refused the membership add (400) without applying it`, "GRAPH_ERROR", [
@@ -129,7 +150,7 @@ function failedResult(status: number, groupId: string, userId: string, profileNa
     fail(`Graph denied the membership add (403): the grant, role, licence or policy prerequisite is missing and Graph does not say which`, "GRAPH_ERROR", [
       "User members need D/A GroupMember.ReadWrite.All; other member types need additional permissions and belong to a later slice",
       "Delegated callers additionally need an Entra role with microsoft.directory/groups/members/update (for example Groups Administrator, User Administrator, Directory Writers, Identity Governance Administrator, or group owner)",
-      "Role-assignable groups also need RoleManagement.ReadWrite.Directory, passed with --scopes for delegated profiles, and Privileged Role Administrator",
+      ...forRun(profile, { hosted: [], standalone: ["Role-assignable groups also need RoleManagement.ReadWrite.Directory, passed with --scopes for delegated profiles, and Privileged Role Administrator"] }),
       "A 403 never proves which prerequisite is missing; do not retry blindly",
       readBack,
     ]);
@@ -207,13 +228,18 @@ export async function addGroupMember(args: {
       query: { $select: GROUP_SELECT.join(",") },
       scopes: readScopes,
     });
-    const writable = assertGroupWritable(group, groupId);
-    roleAssignable = writable.roleAssignable;
+    const row = groupRow(group);
+    roleAssignable = roleState(row);
     digest = acknowledgement.check({
-      operation: GROUP_MEMBER_ADD_OPERATION, target: groupId,
-      payload: { user: userId.toLowerCase() }, risk: roleAssignable === false ? null : { roleAssignable },
-      summary: roleAssignable === true ? ROLE_ASSIGNABLE_WARNING : ROLE_UNKNOWN_WARNING,
+      hosted: () => { refuseRoleAssignable(row, groupId); assertGroupWritable(row, groupId); },
+      standalone: () => {
+        assertGroupWritable(row, groupId);
+        return { operation: GROUP_MEMBER_ADD_OPERATION, target: groupId,
+          payload: { user: userId.toLowerCase() }, risk: roleAssignable === false ? null : { roleAssignable },
+          summary: roleAssignable === true ? ROLE_ASSIGNABLE_WARNING : ROLE_UNKNOWN_WARNING };
+      },
     });
+    const writable = { id: groupId, displayName: row["displayName"], ...forRun(profile, { hosted: {}, standalone: { roleAssignable } }) };
     const user = await session.execute({
       profile,
       operation: userOperation,
@@ -304,7 +330,7 @@ export async function addGroupMember(args: {
     };
   }
   if (result.kind === "failed") {
-    failedResult(result.status, groupId, userId, profileName);
+    failedResult(result.status, groupId, userId, profile, profileName);
   }
   return {
     membership: { ...membership, status: "unknown" },

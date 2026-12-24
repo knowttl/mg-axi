@@ -70,6 +70,7 @@ The file is sent exactly as written.
 Execution then needs `--acknowledge-risk <digest>` as well as `--confirm`, and recomputes the digest from its fresh reads.
 A rule, file or risk that changed after the preview is refused, and nothing is sent.
 Rule delete needs no acknowledgement, because deleting a rule removes its forwarding.
+A hosted run follows the [hosted rules](configuration.md#hosted-rules) instead, where such a file and such an update are refused.
 The named mail commands provide read-only mailbox settings.
 Delta sync, `$batch` and the Search API are outside those commands.
 For raw `$batch` access, see the [execution contract](execution.md).

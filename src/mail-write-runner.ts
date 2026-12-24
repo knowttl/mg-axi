@@ -1,5 +1,6 @@
 import { AxiError } from "axi-sdk-js";
 import { redactGraphValue } from "./graph-session.js";
+import { isHosted, type AnyProfile } from "./profiles.js";
 import type { MutationCoordinator, MutationDefinition, MutationExecuteOptions, MutationResult } from "./mutations.js";
 
 const RISK_REFUSALS = new Set(["RISK_ACK_REQUIRED", "RISK_ACK_MISMATCH"]);
@@ -17,13 +18,14 @@ export function mailWriteTargets(flags: Record<string, string | boolean>, help: 
 }
 
 export async function runMailWrites(args: {
+  profile: AnyProfile;
   ids: string[];
   coordinator: MutationCoordinator;
   definition: (id: string) => MutationDefinition;
   includeNewId?: boolean;
   prepare: (id: string) => Promise<{ payload: unknown; options: MutationExecuteOptions }>;
 }): Promise<{ results: Record<string, unknown>[]; complete: boolean }> {
-  const { ids, coordinator, definition, prepare } = args;
+  const { profile, ids, coordinator, definition, prepare } = args;
   for (const id of ids) coordinator.preview(definition(id));
   const results: Record<string, unknown>[] = [];
   let stopped = false;
@@ -53,9 +55,10 @@ export async function runMailWrites(args: {
       // Preserve earlier outcomes even if a read or journal failed. In
       // particular, an outcome-journal failure can follow a successful send.
       const code = error instanceof AxiError ? error.code : "GRAPH_ERROR";
-      // A risk refusal comes before the send, so its own message and
+      // A hosted run keeps the one 0.1 guidance for every refusal.
+      // Elsewhere a risk refusal comes before the send, so its own message and
       // suggestions say what to do. Anything else may follow a send or a journal error.
-      if (error instanceof AxiError && !prepared) {
+      if (error instanceof AxiError && !prepared && !isHosted(profile)) {
         // Preparation reads and checks only, so a refusal there sent nothing.
         results.push({ id, status: "failed", code, guidance: `${String(redactGraphValue(error.message))}. The change was not sent` });
       } else if (error instanceof AxiError && RISK_REFUSALS.has(code)) {

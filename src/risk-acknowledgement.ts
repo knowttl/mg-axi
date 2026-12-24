@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { AxiError } from "axi-sdk-js";
-import type { AnyProfile } from "./profiles.js";
+import { isHosted, type AnyProfile } from "./profiles.js";
 
 // One way to acknowledge a risky write. The preview prints a short digest over
 // the profile it ran on, the operation, the target, the normalized payload and
@@ -18,8 +18,11 @@ export type RiskCheck = {
 
 export type RiskAcknowledgement = {
   readonly execute: boolean;
-  /** The digest when a risk exists, or undefined when none does. On an execute run a risk the caller did not acknowledge exactly is refused before the send. */
-  check(input: RiskCheck): string | undefined;
+  /**
+   * The digest when a risk exists, or undefined when none does. On an execute run a risk the caller did not acknowledge exactly is refused before the send.
+   * A hosted run has no digest: it applies the 0.1 rule, which throws its own refusal.
+   */
+  check(rule: Readonly<{ hosted: () => void; standalone: () => RiskCheck }>): string | undefined;
 };
 
 function canonical(value: unknown): unknown {
@@ -51,7 +54,9 @@ export function riskAcknowledgement(profile: AnyProfile, profileName: string, fl
   const scope = { tenantId: profile.tenantId.toLowerCase(), clientId: profile.clientId.toLowerCase(), cloud: profile.cloud, mode: profile.mode, profile: profileName };
   return {
     execute,
-    check(input) {
+    check(rule) {
+      if (isHosted(profile)) { rule.hosted(); return undefined; }
+      const input = rule.standalone();
       if (input.risk === null) return undefined;
       const body = JSON.stringify(canonical({ scope, operation: input.operation, target: input.target, payload: input.payload ?? null, risk: input.risk }));
       const digest = createHash("sha256").update(body).digest("hex").slice(0, 16);

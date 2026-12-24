@@ -5,10 +5,10 @@ import { alreadyHidden, finishRedaction, hiddenMark, hideAgain, redactRegistered
 import { ApplicationAuth } from "./app-auth.js";
 import { DelegatedAuth } from "./auth.js";
 import { PrivateFiles } from "./private-file.js";
-import { isHosted, keepsLegacySecrets, validateProfile, profileName, type AnyProfile, type SensitiveArea } from "./profiles.js";
+import { forRun, isHosted, keepsLegacySecrets, validateProfile, profileName, type AnyProfile, type SensitiveArea } from "./profiles.js";
 import { findOperation } from "./runtime-index.js";
 import { HUNTING_OPERATION, HUNTING_SCOPE, huntingRequest, huntingServerError } from "./security-hunting.js";
-import { checkMailScopes, isMailOperation, isMailRoute } from "./mail-authorization.js";
+import { checkMailCredential, checkMailScopes, isMailOperation, isMailRoute, refuseSharedMailScopes } from "./mail-authorization.js";
 import { ResponseShapeError } from "./response-shape-error.js";
 
 // CORE-01: the single path that owns Graph URL construction, operation
@@ -86,6 +86,7 @@ const READ_SCOPES = new Set([
   "UserAuthenticationMethod.Read",
   "UserAuthenticationMethod.Read.All",
 ].map(scope => `https://${GRAPH_HOST}/${scope}`));
+const HOSTED_READ_SCOPES = new Set([...READ_SCOPES].filter(scope => !/\.Shared$/.test(scope)));
 // Conservative read-query allowlist. Per-operation review (READ slices) can
 // extend it; unknown keys fail closed here. $search/$count=true need eventual
 // consistency (see checkQueryContext); $skiptoken carries paging state.
@@ -463,7 +464,8 @@ function redact(value: unknown, projectCredentials = false, preview = false): un
       }
       if (secretPair && key === pairKey) return [key, redact(child, projectCredentials, preview)];
       if (secretPair && key === pairValue) return [key, alreadyHidden(child) ? child : hiddenMark()];
-      if (typeof child === "string" && /@odata\.(?:next|delta)link$/i.test(key)) return [key, secretText(child, legacy, SECRET_IN_PAGING_LINK) ? hiddenMark() : redactRegisteredText(child)];
+      // A hosted run keeps the 0.1 rule, where a link under a secret-looking name is hidden like any text.
+      if (!legacy && typeof child === "string" && /@odata\.(?:next|delta)link$/i.test(key)) return [key, secretText(child, legacy, SECRET_IN_PAGING_LINK) ? hiddenMark() : redactRegisteredText(child)];
       const sensitive = secretKey(key, legacy ? "text" : nameRuleFor(child)) || key === "phoneNumber" || key === "storageLocation";
       // A hosted run without a showSecrets setting keeps the 0.1 rule, which hid only text and two named fields.
       const wholeField = key === "clientSecret" || key === "certificateData";
@@ -569,16 +571,25 @@ function actionName(segment: string): string {
   return segment.replace(/^(?:microsoft\.graph\.)+/, "").replace(/[(;].*$/, "").replace(/[.,\s]+$/, "");
 }
 
-/** Query parameters by name. A name given twice, in any letter case, is refused, so no check reads a different copy than Graph. */
-export function uniqueQuery(params: Iterable<[string, string]>, fail: (key: string) => never): Record<string, string> {
+/** Query parameters by name. A name given twice, in any letter case unless `exactCase`, is refused, so no check reads a different copy than Graph. */
+export function uniqueQuery(params: Iterable<[string, string]>, fail: (key: string) => never, exactCase = false): Record<string, string> {
   const out: Record<string, string> = Object.create(null);
   const seen = new Set<string>();
   for (const [key, value] of params) {
-    if (seen.has(key.toLowerCase())) fail(key);
-    seen.add(key.toLowerCase());
+    const name = exactCase ? key : key.toLowerCase();
+    if (seen.has(name)) fail(key);
+    seen.add(name);
     out[key] = value;
   }
   return out;
+}
+
+// The mailbox a raw mail route names: undefined for the signed-in user, "" when it names none.
+function rawMailbox(operation: SessionOperation): string | undefined {
+  const segments = policySegments(operation.path);
+  if (segments[0] === "me") return undefined;
+  if (segments[0] === "users" && segments[1]) return segments[1];
+  return "";
 }
 
 function rawMailOperation(operation: SessionOperation): SessionOperation | undefined {
@@ -880,12 +891,19 @@ function faultBody(body: string): string {
 }
 
 // $expand reaches mail or file relationships only when the profile enables
-// that area; Graph then decides with the token's scopes.
-type ExpandableAreas = ReadonlySet<"mail" | "files">;
-const EVERY_AREA: ExpandableAreas = new Set(["mail", "files"]);
-const NO_AREA: ExpandableAreas = new Set();
+// that area; Graph then decides with the token's scopes. A hosted run keeps
+// the 0.1 rule, where no profile setting enables either.
+type ExpandArea = "mail" | "files";
+type ExpandableAreas = Readonly<{ areas: ReadonlySet<ExpandArea>; refuse(area: ExpandArea, raw: boolean): AxiError }>;
+const expandWith = (...areas: ExpandArea[]): ExpandableAreas => ({ areas: new Set(areas),
+  refuse: area => new AxiError(`Expanding ${area} relationships needs the ${area} area enabled for this profile`, "POLICY_DENIED", [expandHelp(area)]) });
+const EVERY_AREA = expandWith("mail", "files");
+const NO_AREA = expandWith();
+const HOSTED_AREAS: ExpandableAreas = { areas: new Set(),
+  refuse: (_area, raw) => new AxiError("Sensitive relationships cannot be expanded", "POLICY_DENIED", raw ? [] : ["Mail and file content stay disabled for this profile"]) };
 function expandableAreas(profile: AnyProfile): ExpandableAreas {
-  return new Set([...(profile.enabledPacks.includes("mail") ? ["mail" as const] : []), ...(profile.sensitiveAreas.includes("files") ? ["files" as const] : [])]);
+  return forRun(profile, { hosted: HOSTED_AREAS,
+    standalone: expandWith(...(profile.enabledPacks.includes("mail") ? ["mail" as const] : []), ...(profile.sensitiveAreas.includes("files") ? ["files" as const] : [])) });
 }
 
 function checkQueryContext(query: Record<string, string>, consistencyLevel: "eventual" | undefined, mail: boolean, raw: boolean, expandable: ExpandableAreas): void {
@@ -901,17 +919,15 @@ function checkQueryContext(query: Record<string, string>, consistencyLevel: "eve
     }
     if (raw) {
       const identifiers = query["$expand"]!.replace(/'(?:''|[^'])*'/g, "").replace(/%([0-9a-f]{2})/gi, (_match, hex: string) => String.fromCharCode(parseInt(hex, 16))).match(/[a-zA-Z][a-zA-Z0-9.]*/g) ?? [];
-      const area = identifiers.map(identifier => sensitiveArea(identifier)).find(found => found !== null && !expandable.has(found));
-      if (area) throw new AxiError(`Expanding ${area} relationships needs the ${area} area enabled for this profile`, "POLICY_DENIED", [expandHelp(area)]);
+      const area = identifiers.map(identifier => sensitiveArea(identifier)).find(found => found !== null && !expandable.areas.has(found));
+      if (area) throw expandable.refuse(area, true);
     } else for (const relationship of query["$expand"]!.split(",")) {
       const path = relationship.trim();
       if (!/^[a-zA-Z][a-zA-Z0-9]*(\/[a-zA-Z][a-zA-Z0-9]*)*$/.test(path)) {
         throw new AxiError("Unsupported $expand relationship", "VALIDATION_ERROR", ["Expand explicit relationship paths without nested query options"]);
       }
       const area = sensitiveArea(path);
-      if (area && !expandable.has(area)) {
-        throw new AxiError(`Expanding ${area} relationships needs the ${area} area enabled for this profile`, "POLICY_DENIED", [expandHelp(area)]);
-      }
+      if (area && !expandable.areas.has(area)) throw expandable.refuse(area, false);
     }
   }
   if (needsEventual && consistencyLevel !== "eventual") {
@@ -1126,10 +1142,12 @@ export class GraphSession {
     private files = new PrivateFiles(),
   ) {}
 
-  authorizeBatch(profile: AnyProfile, version: string, payload: unknown, scopes: string[] | undefined): void {
+  /** Checks every request of a raw $batch and returns the mailbox each mail request names, "me" for the signed-in user. */
+  authorizeBatch(profile: AnyProfile, version: string, payload: unknown, scopes: string[] | undefined): string[] {
     const requests = (payload as { requests?: unknown } | null)?.requests;
     if (!Array.isArray(requests) || requests.length < 1 || requests.length > 20) throw new AxiError("Invalid batch requests", "POLICY_DENIED");
     const ids = new Set<string>();
+    const mailboxes: string[] = [];
     for (const request of requests) {
       if (!request || typeof request !== "object" || typeof request.id !== "string" || !request.id || ids.has(request.id.toLowerCase())
         || typeof request.method !== "string" || !["GET", "POST", "PUT", "PATCH", "DELETE"].includes(request.method)
@@ -1144,16 +1162,23 @@ export class GraphSession {
       try {
         operation = sessionOperation({ operation: rawReadOperation(version, path!), raw: true });
         if (policySegments(path!).includes("$batch")) throw new AxiError("Nested batches are unsupported", "POLICY_DENIED");
-        const query = uniqueQuery(new URLSearchParams(queryParts[0] ?? ""), key => { throw new AxiError(`Duplicate batch query key ${key}`, "POLICY_DENIED"); });
+        const params = new URLSearchParams(queryParts[0] ?? "");
+        // A hosted run keeps the 0.1 rule, which sent a name given twice.
+        const query = isHosted(profile) ? Object.fromEntries(params) : uniqueQuery(params, key => { throw new AxiError(`Duplicate batch query key ${key}`, "POLICY_DENIED"); });
         checkQueryContext(query, request.headers && header(request.headers, "ConsistencyLevel") === "eventual" ? "eventual" : undefined, isMailOperation(operation), true, expandableAreas(profile));
         this.authorizePolicy(profile, operation);
-        if (isMailOperation(operation) && request.method === "GET") checkMailScopes(profile, scopes, operation);
+        if (isMailOperation(operation)) {
+          if (request.method === "GET") checkMailScopes(profile, scopes, operation);
+          else refuseSharedMailScopes(profile, scopes);
+          mailboxes.push(rawMailbox(operation) ?? "me");
+        }
         assertSecretAllowed(profile, request.method, path!, query);
       } catch (error) {
         if (error instanceof AxiError && error.code === "SECRETS_HIDDEN") throw error;
         throw new AxiError(error instanceof Error ? error.message : "Batch request denied", "POLICY_DENIED");
       }
     }
+    return mailboxes;
   }
 
   authorizeRawWrite(profile: AnyProfile, version: string, path: string, scopes: string[] | undefined): void {
@@ -1189,8 +1214,8 @@ export class GraphSession {
       if (!args.hunting || args.query || args.params || args.scalar || args.consistencyLevel) {
         throw new AxiError("Hunting requires a validated bounded KQL request", "VALIDATION_ERROR", ["mg-axi security hunting query --help"]);
       }
-      const body = JSON.stringify(await huntingRequest(args.hunting.query, args.hunting.timespan, args.hunting.limit));
-      const scopes = profile.mode === "delegated" ? this.readScopes(args.scopes) : this.applicationScopes(args.scopes);
+      const body = JSON.stringify(await huntingRequest(profile, args.hunting.query, args.hunting.timespan, args.hunting.limit));
+      const scopes = profile.mode === "delegated" ? this.readScopes(profile, args.scopes) : this.applicationScopes(args.scopes);
       if (profile.mode === "delegated" && (scopes?.length !== 1 || scopes[0] !== HUNTING_SCOPE)) {
         throw new AxiError("Hunting requires ThreatHunting.Read.All", "VALIDATION_ERROR", ["Grant admin consent for ThreatHunting.Read.All"]);
       }
@@ -1228,8 +1253,9 @@ export class GraphSession {
     try {
       token = await beforeDeadline(async () => {
         const credential = profile.mode === "delegated"
-          ? await this.deps.delegated.credential(profile, this.scopesFor(args))
+          ? await this.deps.delegated.credential(profile, this.scopesFor(profile, args))
           : await this.deps.application.credential(profile, this.applicationScopes(args.scopes));
+        if (isMailOperation(operation)) checkMailCredential(profile, credential, rawMail ? rawMailbox(operation) : params["user-id"]);
         return credential.token;
       }, clock, deadline, signal);
     } catch (error) {
@@ -1328,8 +1354,9 @@ export class GraphSession {
     let token: string;
     try {
       const credential = await beforeDeadline(async () => profile.mode === "delegated"
-        ? this.deps.delegated.credential(profile, this.scopesFor(args))
+        ? this.deps.delegated.credential(profile, this.scopesFor(profile, args))
         : this.deps.application.credential(profile, this.applicationScopes(args.scopes)), clock, deadline, signal);
+      if (isMailOperation(operation)) checkMailCredential(profile, credential, rawMail ? rawMailbox(operation) : params["user-id"]);
       const acquiredIdentity = createHash("sha256").update(JSON.stringify([
         profile.mode, credential.tenantId.toLowerCase(), credential.clientId.toLowerCase(),
         profile.mode === "delegated" && "accountId" in credential ? credential.accountId : null,
@@ -1498,18 +1525,19 @@ export class GraphSession {
     }
   }
 
-  private scopesFor(args: ExecuteArgs): string[] {
-    if (args.raw !== true) return this.readScopes(args.scopes);
+  private scopesFor(profile: AnyProfile, args: ExecuteArgs): string[] {
+    if (args.raw !== true) return this.readScopes(profile, args.scopes);
     if (!args.scopes?.length || args.scopes.some(scope => !scope.startsWith(`https://${GRAPH_HOST}/`))) {
       throw new AxiError("Raw reads need explicit delegated scopes as full https://graph.microsoft.com/ names", "VALIDATION_ERROR", ["mg-axi api get --help"]);
     }
     return args.scopes;
   }
 
-  private readScopes(scopes: string[] | undefined): string[] {
-    if (!scopes?.length || scopes.some(scope => !READ_SCOPES.has(scope))) {
+  private readScopes(profile: AnyProfile, scopes: string[] | undefined): string[] {
+    const supported = forRun(profile, { hosted: HOSTED_READ_SCOPES, standalone: READ_SCOPES });
+    if (!scopes?.length || scopes.some(scope => !supported.has(scope))) {
       throw new AxiError("Graph reads require supported read scopes", "VALIDATION_ERROR", [
-        `Supported read scopes: ${[...READ_SCOPES].join(", ")}`,
+        `Supported read scopes: ${[...supported].join(", ")}`,
       ]);
     }
     return scopes;

@@ -3,7 +3,7 @@ import type { GraphSession, SessionOperation } from "./graph-session.js";
 import { encodeGraphPathSegment, hideGraphValue } from "./graph-session.js";
 import { alreadyHidden } from "./redact.js";
 import type { MutationCoordinator } from "./mutations.js";
-import type { AnyProfile } from "./profiles.js";
+import { forRun, type AnyProfile } from "./profiles.js";
 import { ACKNOWLEDGE_RISK_FLAG, riskAcknowledgement, type RiskFacts } from "./risk-acknowledgement.js";
 
 // WRITE-04 usage, reviewed fields, permissions and lockout requirements are
@@ -266,11 +266,11 @@ function touchesEnforcement(payload: Partial<Record<CaPolicyWritableField, unkno
   return ENFORCEMENT_FIELDS.some(field => Object.hasOwn(payload, field));
 }
 
-function executeHint(policyId: string, digest: string | undefined, profileName: string): string {
+function executeHint(policyId: string, acknowledge: string | undefined, profileName: string): string {
   const shell = (value: string): string =>
     /^[A-Za-z0-9_.,:/@=-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
   return `mg-axi entra conditional-access policy update --id ${shell(policyId)} <reviewed field flags>`
-    + ` --execute --confirm ${shell(policyId)}${digest ? ` --${ACKNOWLEDGE_RISK_FLAG} ${digest}` : ""}`
+    + ` --execute --confirm ${shell(policyId)}${acknowledge ? ` ${acknowledge}` : ""}`
     + ` --profile ${shell(profileName)}`;
 }
 
@@ -278,6 +278,43 @@ function showHint(policyId: string, profileName: string): string {
   const shell = (value: string): string =>
     /^[A-Za-z0-9_.,:/@=-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
   return `mg-axi entra conditional-access policy show --id ${shell(policyId)} --profile ${shell(profileName)}`;
+}
+
+// The 0.1 lockout gate, which a hosted run keeps: --acknowledge-lockout-risk admits
+// the elevated level, and nothing admits a full lockout.
+type HostedLockout = Exclude<LockoutAssessment, { level: string }> | { available: true; level: "none" | "elevated" | "refused"; findings: string[] };
+function hostedLockout(assessment: LockoutAssessment): HostedLockout {
+  if (!assessment.available) return assessment;
+  if (assessment.level !== "critical") return { ...assessment, level: assessment.level };
+  return { available: true, level: "refused",
+    findings: ["enabled all-users block policy covers browser and modern clients on all cloud apps or admin portals; no verified exclusion protects admins and break-glass access, so full lockout is refused"] };
+}
+function assertHostedLockout(payload: Partial<Record<CaPolicyWritableField, unknown>>, assessment: HostedLockout, acknowledged: boolean): void {
+  if (!touchesEnforcement(payload)) return;
+  if (!assessment.available) {
+    throw new AxiError(
+      `Refusing policy update: ${assessment.reason}; the operation stays disabled without lockout analysis`,
+      "OPERATION_BLOCKED",
+      ["Read back the policy and retry only when its conditions, user scope and grant controls are verifiable"],
+    );
+  }
+  if (assessment.level === "refused") {
+    throw new AxiError(
+      `Refusing policy update: ${assessment.findings.join("; ")}`,
+      "OPERATION_BLOCKED",
+      [
+        "Narrow user, client or application conditions, or replace the block control before retrying",
+        "This refusal cannot be overridden with an acknowledgement flag",
+      ],
+    );
+  }
+  if (assessment.level === "elevated" && !acknowledged) {
+    throw new AxiError(
+      "Policy update needs --acknowledge-lockout-risk: protected-account coverage cannot be established from policy targeting alone",
+      "LOCKOUT_ACK_REQUIRED",
+      ["Re-run with --acknowledge-lockout-risk after confirming emergency-access coverage"],
+    );
+  }
 }
 
 const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -340,8 +377,9 @@ export async function updateCaPolicy(args: {
   const acknowledgement = riskAcknowledgement(profile, profileName, flags);
   const execute = acknowledgement.execute;
   const checkRisk = (assessment: LockoutAssessment, policy: PolicyRecord): string | undefined => acknowledgement.check({
-    operation: definition.operation, target: policyId, payload, risk: lockoutRisk(payload, assessment, policy),
-    summary: assessment.available ? assessment.findings.join(". ") : "",
+    hosted: () => { if (execute) assertHostedLockout(payload, hostedLockout(assessment), flags["acknowledge-lockout-risk"] === true); },
+    standalone: () => ({ operation: definition.operation, target: policyId, payload, risk: lockoutRisk(payload, assessment, policy),
+      summary: assessment.available ? assessment.findings.join(". ") : "" }),
   });
   // Gates first: preview refuses read-only, unscoped and beta-bound profiles
   // before any read, credential or transport.
@@ -382,22 +420,25 @@ export async function updateCaPolicy(args: {
     effect: definition.effect,
     changes,
     noop,
-    lockout: assessment,
+    lockout: forRun<LockoutAssessment | HostedLockout>(profile, { hosted: hostedLockout(assessment), standalone: assessment }),
     concurrency: CONCURRENCY_NOTE,
   };
   if (!execute) {
     const critical = assessment.available && assessment.level === "critical";
     const digest = noop || !assessment.available ? undefined : checkRisk(assessment, current);
+    const elevated = assessment.available && assessment.level === "elevated";
+    const acknowledge = forRun(profile, { hosted: elevated ? "--acknowledge-lockout-risk" : undefined, standalone: digest && `--${ACKNOWLEDGE_RISK_FLAG} ${digest}` });
     return {
       preview,
       ...(digest !== undefined && assessment.available ? { warnings: assessment.findings, riskAcknowledgement: digest } : {}),
       help: [
         ...(noop
           ? ["Already in the desired state; no update is needed"]
-          : [executeHint(policyId, digest, profileName)]),
+          : [executeHint(policyId, acknowledge, profileName)]),
         ...(!noop
           ? ["Policy updates are disruptive: the --execute run needs the typed --confirm value shown above"]
           : []),
+        ...forRun(profile, { hosted: elevated && !noop ? ["Unverified admin and break-glass coverage needs --acknowledge-lockout-risk on the --execute run"] : [], standalone: [] }),
         ...(digest !== undefined ? [`${critical ? "Critical lockout risk" : "Unverified admin and break-glass coverage"} needs --${ACKNOWLEDGE_RISK_FLAG} ${digest} on the --execute run. Confirm a working break-glass account is excluded first. A new preview is needed when the policy, the payload or the risk changes`] : []),
         showHint(policyId, profileName),
       ],

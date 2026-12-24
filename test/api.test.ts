@@ -328,8 +328,8 @@ for (const status of [401, 403]) test(`a Graph ${status} reason is shown with it
   setVendorSecretMode("hosted");
   try {
     const hosted = await refuse();
-    assert.equal(hosted.message, `write refused by graph.microsoft.com (HTTP ${status}), nothing was changed`);
-    assert.deepEqual(hosted.details, status === 401 ? { httpStatus: status } : { httpStatus: status, graphCode: "Denied" });
+    assert.ok(!JSON.stringify([hosted.message, hosted.details]).includes("Denied"));
+    assert.deepEqual(hosted.details, { httpStatus: status });
   } finally {
     setVendorSecretMode("hidden");
   }

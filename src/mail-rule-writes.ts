@@ -6,7 +6,7 @@ import { MAIL_SETTINGS_SCOPE, validateMailbox } from "./mail-authorization.js";
 import { mailText } from "./mail-output.js";
 import { mailWriteTargets, runMailWrites } from "./mail-write-runner.js";
 import type { MutationCoordinator, MutationDefinition } from "./mutations.js";
-import type { AnyProfile } from "./profiles.js";
+import { forRun, type AnyProfile } from "./profiles.js";
 import { ACKNOWLEDGE_RISK_FLAG, riskAcknowledgement as acknowledgeRisk, type RiskFacts } from "./risk-acknowledgement.js";
 
 export const MAIL_RULE_WRITE_ALTERNATES: Readonly<Record<string, string>> = {
@@ -26,11 +26,23 @@ const recipients = (value: unknown): boolean => Array.isArray(value) && value.le
   && Object.keys(row.emailAddress).every(key => key === "name" || key === "address")
   && text(row.emailAddress.address) && (row.emailAddress.name === undefined || text(row.emailAddress.name)));
 const HIGH_RISK_ACTIONS = ["forwardTo", "forwardAsAttachmentTo", "redirectTo", "permanentDelete"];
-const actions: Record<string, (value: unknown) => boolean> = {
+// A hosted run keeps the 0.1 rule: no high-risk action in a rule file, and no update of a rule that has one.
+const hostedActions: Record<string, (value: unknown) => boolean> = {
   assignCategories: strings, copyToFolder: text, moveToFolder: text, delete: boolean,
   markAsRead: boolean, markImportance: enumeration("low", "normal", "high"), stopProcessingRules: boolean,
+};
+const actions: Record<string, (value: unknown) => boolean> = {
+  ...hostedActions,
   forwardTo: recipients, forwardAsAttachmentTo: recipients, redirectTo: recipients, permanentDelete: boolean,
 };
+function refuseHighRiskRule(current: unknown): void {
+  if (object(current) && HIGH_RISK_ACTIONS.some(key => {
+    const value = current[key];
+    return value !== undefined && value !== false && (!Array.isArray(value) || value.length > 0);
+  })) {
+    throw new AxiError("Rules with forwarding, redirect or permanent-delete actions cannot be updated; inspect or delete the rule instead", "POLICY_DENIED");
+  }
+}
 // Risk facts per action: recipients as sorted lower-case addresses, permanentDelete as true.
 // A recipient without an address, or a recipient action that is not a list, reads as "unknown".
 function recipientAddress(row: unknown, shown: boolean, preview: boolean): string {
@@ -76,7 +88,7 @@ const predicates: Record<string, (value: unknown) => boolean> = {
 function validateFields(value: unknown, fields: Record<string, (value: unknown) => boolean>): boolean {
   return object(value) && Object.entries(value).every(([key, item]) => Object.hasOwn(fields, key) && fields[key]!(item));
 }
-async function readRuleFile(path: string, creating: boolean, help: string): Promise<ObjectValue> {
+async function readRuleFile(path: string, creating: boolean, profile: AnyProfile, help: string): Promise<ObjectValue> {
   let value: unknown;
   try {
     const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
@@ -89,12 +101,13 @@ async function readRuleFile(path: string, creating: boolean, help: string): Prom
       value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, bytesRead)));
     } finally { await file.close(); }
   } catch { throw new AxiError("--file must be a readable UTF-8 JSON object in a regular file, at most 64 KiB", "VALIDATION_ERROR", [help]); }
+  const allowed = forRun(profile, { hosted: hostedActions, standalone: actions });
   const fields = { displayName: text, sequence: integer, isEnabled: boolean,
     conditions: (item: unknown) => validateFields(item, predicates), exceptions: (item: unknown) => validateFields(item, predicates),
-    actions: (item: unknown) => validateFields(item, actions) && Object.keys(item as ObjectValue).length > 0 };
+    actions: (item: unknown) => validateFields(item, allowed) && Object.keys(item as ObjectValue).length > 0 };
   if (!validateFields(value, fields) || !object(value) || Object.keys(value).length === 0
     || (creating && ["displayName", "sequence", "isEnabled", "conditions", "actions"].some(key => value[key] === undefined))) {
-    throw new AxiError("Rule file contains missing, unknown or invalid fields", "VALIDATION_ERROR", [help]);
+    throw new AxiError(`Rule file contains missing, unknown or invalid fields${forRun(profile, { hosted: "; forwarding, redirect and permanentDelete actions are forbidden", standalone: "" })}`, "VALIDATION_ERROR", [help]);
   }
   if (value.displayName !== undefined && (String(value.displayName).trim() !== value.displayName || !String(value.displayName).trim() || String(value.displayName).includes(","))) {
     throw new AxiError("Rule displayName must be nonempty, trimmed text without commas", "VALIDATION_ERROR", [help]);
@@ -111,7 +124,7 @@ export async function writeMailRules(args: {
   validateMailbox(mailbox, help);
   if (!profile.enabledPacks.includes("mail")) throw new AxiError("Mail pack is not enabled", "POLICY_DENIED", [help]);
   if (mailbox === "me" && profile.mode === "application") throw new AxiError("me requires delegated authentication", "POLICY_DENIED", [help]);
-  const payload = deleting ? undefined : await readRuleFile(String(flags.file), creating, help);
+  const payload = deleting ? undefined : await readRuleFile(String(flags.file), creating, profile, help);
   const ids = creating ? [String(payload!.displayName)] : mailWriteTargets(flags, help);
   if (flags.execute === true && flags.confirm !== ids.join(",")) throw new AxiError("--execute requires --confirm repeating the exact rule displayName or ordered --ids list", flags.confirm === undefined ? "CONFIRM_REQUIRED" : "CONFIRM_MISMATCH", [help]);
   const root = mailbox === "me" ? "/me" : "/users/{user-id}";
@@ -130,17 +143,21 @@ export async function writeMailRules(args: {
   // recipients tells two recipients apart that both show as redacted.
   const assess = (id: string, actions?: unknown, currentDigest?: string): void => {
     if (deleting) return;
-    const current = highRiskFacts(actions), currentWarning = highRiskWarning(`Rule ${id} currently has`, actions, !execute);
-    if (Object.keys(current).length && !currentDigest) throw new AxiError("Graph returned rule actions that could not be compared", "GRAPH_ERROR");
-    if (currentWarning && !warnings.includes(currentWarning)) warnings.push(currentWarning);
-    const risk = Object.keys(payloadRisk).length || Object.keys(current).length ? { proposed: payloadRisk, current, currentDigest } : null;
-    const summary = [payloadWarning, currentWarning].filter(Boolean).join(". ");
-    const digest = acknowledgement.check({ operation, target: `${mailbox}/${id}`, payload: digestPayload(payload), risk, summary });
+    const digest = acknowledgement.check({ hosted: () => refuseHighRiskRule(actions), standalone: () => {
+      const current = highRiskFacts(actions), currentWarning = highRiskWarning(`Rule ${id} currently has`, actions, !execute);
+      if (Object.keys(current).length && !currentDigest) throw new AxiError("Graph returned rule actions that could not be compared", "GRAPH_ERROR");
+      if (currentWarning && !warnings.includes(currentWarning)) warnings.push(currentWarning);
+      const risk = Object.keys(payloadRisk).length || Object.keys(current).length ? { proposed: payloadRisk, current, currentDigest } : null;
+      const summary = [payloadWarning, currentWarning].filter(Boolean).join(". ");
+      return { operation, target: `${mailbox}/${id}`, payload: digestPayload(payload), risk, summary };
+    } });
     if (digest !== undefined) digests.set(id, digest);
   };
+  // A hosted run keeps the 0.1 read, which refuses to delete a rule Graph does not fully describe.
+  const needsActions = forRun(profile, { hosted: true, standalone: !deleting });
   const definition = (id: string): MutationDefinition => ({ operation, method: creating ? "POST" : deleting ? "DELETE" : "PATCH", version: "v1.0", effect: "disruptive", target: id,
     path: `/v1.0${mailbox === "me" ? "/me" : `/users/${encodeGraphPathSegment(mailbox)}`}/mailFolders/inbox/messageRules${creating ? "" : `/${encodeGraphPathSegment(id)}`}` });
-  const result = await runMailWrites({ ids, coordinator, definition, includeNewId: creating, prepare: async id => ({ payload, options: {
+  const result = await runMailWrites({ profile, ids, coordinator, definition, includeNewId: creating, prepare: async id => ({ payload, options: {
     execute, confirm: id,
     ...(profile.mode === "delegated" ? { scopes: ["https://graph.microsoft.com/MailboxSettings.ReadWrite"] } : {}),
     readState: async () => {
@@ -152,8 +169,8 @@ export async function writeMailRules(args: {
       }
       const rawDigest: RawDigest = { of: body => highRiskFacts(object(body) ? body.actions : undefined) };
       const row = await session.execute({ profile, rawDigest, operation: resolveSessionOperation("v1.0", "GET", `${root}/mailFolders/{mailFolder-id}/messageRules/{messageRule-id}`), params: { ...params, "mailFolder-id": "inbox", "messageRule-id": id }, scopes,
-        query: { $select: deleting ? "id,isReadOnly" : "id,isReadOnly,actions" } });
-      if (!object(row) || row.id !== id || typeof row.isReadOnly !== "boolean" || (!deleting && !object(row.actions))) throw new AxiError("Graph returned malformed rule metadata", "GRAPH_ERROR");
+        query: { $select: needsActions ? "id,isReadOnly,actions" : "id,isReadOnly" } });
+      if (!object(row) || row.id !== id || typeof row.isReadOnly !== "boolean" || (needsActions && !object(row.actions))) throw new AxiError("Graph returned malformed rule metadata", "GRAPH_ERROR");
       if (row.isReadOnly) throw new AxiError("Read-only rules cannot be changed", "POLICY_DENIED");
       assess(id, row.actions, rawDigest.value);
       return { id: row.id, isReadOnly: row.isReadOnly };

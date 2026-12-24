@@ -10,7 +10,7 @@ import { assertSecretAllowed, callerSecrets, hideCallerValues, hideCallerWords, 
 import { booleanEnv, isHosted, movedError, validateApplicationProfile, validateDelegatedProfile, type AnyProfile } from "./profiles.js";
 import { statePath } from "./paths.js";
 import { PrivateFiles } from "./private-file.js";
-import { MAIL_MESSAGE_SCOPE } from "./mail-authorization.js";
+import { checkMailCredential, isMailRoute, MAIL_MESSAGE_SCOPE, refuseSharedMailScopes } from "./mail-authorization.js";
 import { saveMailBytes, binaryFetchTransport, type BinaryTransport } from "./mail-download.js";
 
 // Shared mutation coordinator for reviewed named mutation families.
@@ -155,6 +155,8 @@ export type MutationAuthorization = {
   readonly method: MutationMethod;
   readonly url: string;
   readonly raw?: boolean;
+  /** Mailboxes a raw $batch names, which a hosted run checks against the signed-in account. */
+  readonly mailboxes?: readonly string[];
 };
 
 export type MutationResponse = { status: number; body: unknown };
@@ -245,13 +247,21 @@ function graphFaultDetail(body: string): { code: string; message: string } | nul
   }
 }
 
-// A refused write passes on Graph's reason with its secrets hidden. A hosted run without a
-// showSecrets setting prints what 0.1 printed, which held no reason.
+// A refused write passes on Graph's reason with its secrets hidden.
 function refusalReason(fault: { code: string; message: string } | null, hideReason: (text: string) => string): { text: string; details: Record<string, string> } {
   if (fault === null) return { text: "", details: {} };
-  if (vendorSecretMode() === "hosted") return { text: "", details: fault.code ? { graphCode: fault.code } : {} };
   const message = cutReason(hideReason(fault.message));
   return { text: `: ${message || fault.code}`, details: { graphCode: fault.code, graphMessage: message } };
+}
+
+function hostedRefusal(status: 401 | 403): AxiError {
+  return status === 401 ? mutationFailure("Graph rejected the mutation credential (401)", "AUTH_REQUIRED", [
+    "mg-axi login --profile <name> --scopes <comma-separated-Graph-scopes>",
+    "For application profiles, ask an administrator to grant application consent for the Graph .default audience",
+  ], { httpStatus: status }) : mutationFailure("Graph denied the mutation (403): the grant, role, licence or policy prerequisite is missing and Graph does not say which", "GRAPH_ERROR", [
+    "Check the catalogue permission and role guidance for this operation",
+    "A 403 never proves which prerequisite is missing; do not retry blindly",
+  ], { httpStatus: status });
 }
 
 // Graph's reason is hidden before the cut, so no part of a secret is left at the edge.
@@ -260,17 +270,20 @@ function cutReason(text: string): string {
 }
 
 // Only an answer in Graph's own error shape proves Graph refused the write. Another answer, such as a
-// proxy's page, gets the read-back guidance of any other failure.
+// proxy's page, gets the read-back guidance of any other failure. A hosted run without a showSecrets
+// setting says what 0.1 said, by the status alone and without Graph's reason.
 function decodeMutationBody(response: MutationTransportResponse, ownSecrets: readonly string[]): unknown {
-  const hideReason = (text: string) => vendorSecretMode() === "hosted" ? redactRegisteredText(text) : hideCallerWords(hideGraphText(text), ownSecrets);
+  const hosted = vendorSecretMode() === "hosted";
+  const hideReason = (text: string) => hosted ? redactRegisteredText(text) : hideCallerWords(hideGraphText(text), ownSecrets);
   const fault = graphFaultDetail(response.body);
   const faultDetails = fault === null ? {} : { graphCode: fault.code, graphMessage: cutReason(hideReason(fault.message)) };
+  if (hosted && (response.status === 401 || response.status === 403)) throw hostedRefusal(response.status);
   if (fault !== null && response.status === 401) {
     const refusal = refusalReason(fault, hideReason);
     throw mutationFailure(`write refused by ${GRAPH_HOST} (HTTP 401), nothing was changed${refusal.text}`, "AUTH_REQUIRED", [
       "mg-axi login --profile <name> --scopes <comma-separated-Graph-scopes>",
       "For application profiles, ask an administrator to grant application consent for the Graph .default audience",
-    ], { httpStatus: response.status, ...(vendorSecretMode() === "hosted" ? {} : refusal.details) });
+    ], { httpStatus: response.status, ...refusal.details });
   }
   if (fault !== null && response.status === 403) {
     const refusal = refusalReason(fault, hideReason);
@@ -313,7 +326,7 @@ export function createMutationSender(args: {
   const { delegated, application, transport, files = new PrivateFiles() } = args;
   const bound = args.profile.mode === "application" ? validateApplicationProfile(args.profile, files) : validateDelegatedProfile(args.profile, files);
 
-  async function credential(scopes: string[] | undefined, signal?: AbortSignal): Promise<string> {
+  async function credential(scopes: string[] | undefined, signal?: AbortSignal, mailboxes: readonly string[] = []): Promise<string> {
     signal?.throwIfAborted();
     if (bound.mode === "delegated") {
       if (scopes === undefined) {
@@ -321,7 +334,9 @@ export function createMutationSender(args: {
           "Pass the operation's documented delegated permission using full https://graph.microsoft.com/ scope names",
         ]);
       }
-      return (await delegated.credential(bound, scopes)).token;
+      const acquired = await delegated.credential(bound, scopes);
+      for (const mailbox of mailboxes) checkMailCredential(bound, acquired, mailbox === "me" ? undefined : mailbox);
+      return acquired.token;
     }
     if (scopes !== undefined) {
       throw new AxiError("Application profiles use the configured Graph .default audience; delegated scopes are unavailable", "VALIDATION_ERROR", [
@@ -363,7 +378,11 @@ export function createMutationSender(args: {
       // Provider checks bind the acquired credential to the snapshotted
       // tenant and client; a credential for another identity fails here and
       // nothing is sent.
-      const token = await credential(options?.scopes, options?.signal);
+      const segments = new URL(authorization.url).pathname.split("/").slice(2).map(segment => decodeURIComponent(segment));
+      const mail = isMailRoute(segments);
+      const mailbox = segments[0]?.toLowerCase() === "me" ? "me" : segments[0]?.toLowerCase() === "users" ? segments[1] ?? "" : "";
+      if (authorization.raw && mail) refuseSharedMailScopes(bound, options?.scopes);
+      const token = await credential(options?.scopes, options?.signal, [...(mail ? [mailbox] : []), ...(authorization.mailboxes ?? [])]);
       options?.signal?.throwIfAborted();
       assertMutationDestination(authorization.url);
       if (readOnlyForced()) {
@@ -504,13 +523,14 @@ export async function sendRawMutation(args: {
   const url = rawMutationUrl(request, validated.rawBatch === true);
   const body = serialize(request.payload);
   const batch = isRawBatch(request.path);
+  let mailboxes: string[] = [];
   if (batch) {
     if (request.method !== "POST") throw new AxiError("Batch requests require POST", "POLICY_DENIED");
-    session.authorizeBatch(validated, request.version, body === undefined ? undefined : JSON.parse(body), scopes);
+    mailboxes = session.authorizeBatch(validated, request.version, body === undefined ? undefined : JSON.parse(body), scopes);
   }
   const sender = createMutationSender({ profile: validated, delegated, application, transport, files });
   const ownSecrets = callerSecrets(request.payload);
-  const authorization = Object.freeze({ nonce: randomUUID(), method: request.method, url, raw: true });
+  const authorization = Object.freeze({ nonce: randomUUID(), method: request.method, url, raw: true, mailboxes });
   authorizations.set(authorization, sender);
   let sent: MutationResponse;
   try {
@@ -780,7 +800,8 @@ export function createMutationCoordinator(args: {
       }
       if (httpStatus >= 400 && httpStatus < 500 && httpStatus !== 408) {
         recordAudit({ ...meta, kind: "outcome", httpStatus, outcome: "FAILED" });
-        const graphCode = mutationGraphFault(error)?.code;
+        // A hosted run without a showSecrets setting prints no Graph code, as 0.1 did: it is free vendor text.
+        const graphCode = vendorSecretMode() === "hosted" ? undefined : mutationGraphFault(error)?.code;
         return { kind: "failed", preview: seen, auditId: id, status: httpStatus, ...(graphCode ? { graphCode } : {}) };
       }
       recordAudit({ ...meta, kind: "outcome", httpStatus, outcome: "OUTCOME_UNKNOWN" });
@@ -818,6 +839,7 @@ export function createMutationCoordinator(args: {
       const credential = validated.mode === "delegated"
         ? await delegated.credential(validated, [MAIL_MESSAGE_SCOPE])
         : await application.credential(validated);
+      checkMailCredential(validated, credential, mailbox === "me" ? undefined : mailbox);
       enforceWriteGates(definition);
       result = await saveMailBytes({ path: options.out, url, token: credential.token, attachment, transport: args.binaryTransport ?? binaryFetchTransport });
     } catch (error) {

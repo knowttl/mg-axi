@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.2.0](https://github.com/knowttl/mg-axi/compare/v0.1.22...v0.2.0) (2026-12-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* A profile without settings can now write, use every pack and area, beta and $batch, named writes no longer need writes.allowWrites and an operations list, and requests whose answer is a secret fail with SECRETS_HIDDEN unless showSecrets: true is set. To keep the old behaviour, "writes": {"allowWrites": false} or MG_AXI_READ_ONLY=1 refuses every named write, raw write and mail download, a writes.operations list allows only the listed named writes, enabledPacks and sensitiveAreas lists allow only the listed packs and areas, preview: false refuses beta reads and raw beta writes, and rawBatch: false refuses raw $batch. Artium must set MG_AXI_HOSTED=1 on every run it hosts before upgrading, because a run without it is no longer treated as hosted.
+
+### Features
+
+* let Graph decide reads and writes, and add one switch for returned secrets ([#170](https://github.com/knowttl/mg-axi/issues/170)) ([4df25a7](https://github.com/knowttl/mg-axi/commit/4df25a7dbe22f6456d1580360057c2452af5c592))
+
+
+### Bug Fixes
+
+* check the generated plugin and each target before writing hooks ([#169](https://github.com/knowttl/mg-axi/issues/169)) ([a334d2d](https://github.com/knowttl/mg-axi/commit/a334d2d9931a8eccf016daf35fb02e191a98d31b))
+* leave Codex config.toml untouched when installing hooks ([#167](https://github.com/knowttl/mg-axi/issues/167)) ([a9e5d54](https://github.com/knowttl/mg-axi/commit/a9e5d5439250c854713b926d88775ccb8547b863))
+* let Graph decide mailbox, group, rule, lockout and hunting access ([#168](https://github.com/knowttl/mg-axi/issues/168)) ([b3548ef](https://github.com/knowttl/mg-axi/commit/b3548efea2c8babf61e4e070d0627bb45c300f7e))
+* retired-gate guard flags the gate name after a dot ([#158](https://github.com/knowttl/mg-axi/issues/158)) ([001864a](https://github.com/knowttl/mg-axi/commit/001864a4333b590b229d4ad0484f798e5a5bad15))
+* rewrite only command positions in invocation hints ([#164](https://github.com/knowttl/mg-axi/issues/164)) ([8e8f6db](https://github.com/knowttl/mg-axi/commit/8e8f6dbe9852ee00d00ea0e826ae6a4919c28f25))
+* set up Python packages on Python 3.12 and 3.14 ([#161](https://github.com/knowttl/mg-axi/issues/161)) ([3a0fa8f](https://github.com/knowttl/mg-axi/commit/3a0fa8f721e223aead1308a4dc9a8e0634c1a430))
+
 ## [0.1.22](https://github.com/knowttl/mg-axi/compare/v0.1.21...v0.1.22) (2026-11-30)
 
 
